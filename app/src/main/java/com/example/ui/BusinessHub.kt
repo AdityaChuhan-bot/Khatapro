@@ -80,10 +80,10 @@ fun BusinessHub(
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(product.name, fontWeight = FontWeight.SemiBold)
-                                Text("SKU " + product.sku.ifBlank { "—" } + " · Low stock below " + MoneyUtils.formatQuantity(product.lowStockThresholdMilliUnits), style = MaterialTheme.typography.bodySmall)
+                                Text("SKU " + product.sku.ifBlank { "—" } + " · Low stock below " + MoneyUtils.formatMilliUnits(product.lowStockThresholdMilliUnits), style = MaterialTheme.typography.bodySmall)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(MoneyUtils.formatQuantity(product.availableQtyMilliUnits) + " " + product.unit, fontWeight = FontWeight.Bold)
+                                Text(MoneyUtils.formatMilliUnits(product.availableQtyMilliUnits) + " " + product.unit, fontWeight = FontWeight.Bold)
                                 TextButton(onClick = { stockProduct = product }) { Text("Adjust") }
                             }
                         }
@@ -103,14 +103,14 @@ fun BusinessHub(
 
 @Composable
 private fun InvoiceDialog(parties: List<PartyWithSummary>, dismiss: () -> Unit, save: (Long, String, String, Long, Boolean, Boolean) -> Unit) {
-    var selected by remember { mutableLongStateOf(parties.firstOrNull()?.party?.id ?: 0L) }
+    var selected by remember { mutableLongStateOf(parties.firstOrNull { it.party.type == PartyType.CUSTOMER.name }?.party?.id ?: 0L) }
     var menu by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }
     var amount by remember { mutableStateOf("") }
     var gst by remember { mutableStateOf(false) }
     var credit by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
-    val party = parties.firstOrNull { it.party.id == selected }
+    val party = parties.firstOrNull { it.party.id == selected && it.party.type == PartyType.CUSTOMER.name }
     AlertDialog(onDismissRequest = dismiss, title = { Text("New invoice") },
         text = { Column(Modifier.heightIn(max = 390.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box {

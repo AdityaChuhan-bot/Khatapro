@@ -467,7 +467,7 @@ fun KhataProRoot(app: KhataProApp) {
         Button(onClick = { onSave(name, owner, phone, address, gstin, upi) }, modifier = Modifier.fillMaxWidth()) { Text("Save business profile") }
         Text("Appearance", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Row { ThemeMode.entries.forEach { m -> FilterChip(settings.themeMode == m, { onTheme(m) }, label = { Text(m.name.lowercase().replaceFirstChar { it.uppercase() }) }) } }
-        Text("Language")
+        Text("Reminder template language")
         Row { AppLanguage.entries.forEach { l -> FilterChip(settings.language == l, { onLanguage(l) }, label = { Text(l.label) }) } }
         Text("Data & payments", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         OutlinedButton(onClick = onBackup, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Backup, null); Spacer(Modifier.width(7.dp)); Text("Export complete backup") }

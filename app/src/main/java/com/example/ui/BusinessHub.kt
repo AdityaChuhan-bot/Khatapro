@@ -53,9 +53,9 @@ fun BusinessHub(
             "Invoices" -> Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Invoices", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Button(onClick = { invoiceOpen = true }, enabled = parties.isNotEmpty()) { Text("+ New") }
+                    Button(onClick = { invoiceOpen = true }, enabled = parties.any { it.party.type == PartyType.CUSTOMER.name }) { Text("+ New") }
                 }
-                if (parties.isEmpty()) Text("Add a customer before creating an invoice.")
+                if (parties.none { it.party.type == PartyType.CUSTOMER.name }) Text("Add a customer before creating an invoice.")
                 else if (invoices.isEmpty()) Text("No invoices yet. Create a cash or credit invoice.")
                 else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     invoices.forEach { inv -> Card(shape = RoundedCornerShape(15.dp)) {
@@ -83,7 +83,7 @@ fun BusinessHub(
                                 Text("SKU " + product.sku.ifBlank { "—" } + " · Low stock below " + MoneyUtils.formatMilliUnits(product.lowStockThresholdMilliUnits), style = MaterialTheme.typography.bodySmall)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(MoneyUtils.formatMilliUnits(product.availableQtyMilliUnits) + " " + product.unit, fontWeight = FontWeight.Bold)
+                                Text(MoneyUtils.formatMilliUnits(product.availableQtyMilliUnits) + " " + product.unit, fontWeight = FontWeight.Bold, color = if (product.availableQtyMilliUnits <= product.lowStockThresholdMilliUnits) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                                 TextButton(onClick = { stockProduct = product }) { Text("Adjust") }
                             }
                         }

@@ -70,6 +70,7 @@ class KhataProViewModel(app: Application) : AndroidViewModel(app) {
         done(if (value.id == 0L) repo.addTransaction(value, force) else repo.updateTransaction(value))
     }
     fun deleteTxn(id: Long, done: () -> Unit) = viewModelScope.launch { repo.softDeleteTransaction(id); done() }
+    fun undoDeleted(id: Long, done: () -> Unit) = viewModelScope.launch { repo.undoDeleteTransaction(id); done() }
     fun saveProfile(n: String, o: String, p: String, a: String, g: String, u: String, done: () -> Unit) = viewModelScope.launch {
         services.settings.updateBusinessProfile(n, o, p, a, g, u); done()
     }
@@ -124,6 +125,15 @@ fun KhataProRoot(app: KhataProApp) {
     val scope = rememberCoroutineScope()
     val current = AppTab.valueOf(tab)
     fun notify(s: String) { scope.launch { snack.showSnackbar(s) } }
+    fun deleteEntry(id: Long) {
+        vm.deleteTxn(id) {
+            scope.launch {
+                if (snack.showSnackbar("Entry deleted and balance recalculated.", actionLabel = "Undo") == SnackbarResult.ActionPerformed) {
+                    vm.undoDeleted(id) { notify("Entry restored.") }
+                }
+            }
+        }
+    }
 
     val savePicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) vm.backup(uri) { notify(if (it) "Backup saved." else "Backup could not be written.") }
@@ -182,11 +192,23 @@ fun KhataProRoot(app: KhataProApp) {
                             notify(if (CommunicationUtils.openSmsComposer(context, p.party.phone, body)) "SMS app opened. Review and send the message there." else "Could not open SMS app.")
                         }
                     },
+                    onWhatsApp = { p ->
+                        if (p.party.phone.isBlank()) notify("Add a mobile number first.")
+                        else {
+                            val body = CommunicationUtils.renderTemplate(
+                                settings.customReminderTemplate.ifBlank { CommunicationUtils.defaultReminderTemplate(settings.language) },
+                                settings.businessName, p.party.name, kotlin.math.abs(p.netBalancePaise), p.netBalancePaise,
+                                merchantUpiId = settings.merchantUpiId
+                            )
+                            CommunicationUtils.shareViaWhatsAppOrChooser(context, p.party.phone, body, "Payment reminder")
+                            notify("Sharing app opened. Review and send the message there.")
+                        }
+                    },
                     onArchive = { id -> vm.archiveParty(id) { notify("Account archived.") } }
                 )
                 AppTab.TRANSACTIONS -> Transactions(txns,
                     onEdit = { txnDraft = it; txnOpen = true },
-                    onDelete = { vm.deleteTxn(it.transaction.id) { notify("Entry deleted and balance recalculated.") } })
+                    onDelete = { deleteEntry(it.transaction.id) })
                 AppTab.REPORTS -> Reports(parties,
                     onCsv = { vm.csv { r -> r.onSuccess { notify(if (CommunicationUtils.shareFile(context, it, "text/csv", "Share ledger")) "CSV ready to share." else "Could not share CSV.") }.onFailure { notify(it.message ?: "Export failed.") } } },
                     onPdf = { p -> vm.statement(p.party.id) { r -> r.onSuccess { notify(if (CommunicationUtils.shareFile(context, it, "application/pdf", "Share statement")) "Statement ready to share." else "Could not share statement.") }.onFailure { notify(it.message ?: "Statement failed.") } } })
@@ -299,7 +321,7 @@ fun KhataProRoot(app: KhataProApp) {
 @Composable private fun Customers(
     parties: List<PartyWithSummary>, search: String, searchChanged: (String) -> Unit, filter: String, filterChanged: (String) -> Unit,
     onAdd: (PartyType) -> Unit, onEdit: (PartyWithSummary) -> Unit, onEntry: (PartyWithSummary) -> Unit,
-    onMessage: (PartyWithSummary) -> Unit, onArchive: (Long) -> Unit
+    onMessage: (PartyWithSummary) -> Unit, onWhatsApp: (PartyWithSummary) -> Unit, onArchive: (Long) -> Unit
 ) {
     val shown = parties.filter { it.party.type == filter && (search.isBlank() || it.party.name.contains(search, true) || it.party.phone.contains(search, true)) }
     Column(Modifier.fillMaxSize().padding(horizontal = 15.dp)) {
@@ -319,7 +341,10 @@ fun KhataProRoot(app: KhataProApp) {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { onEntry(p) }) { Text("+ Entry") }; TextButton(onClick = { onEdit(p) }) { Text("Edit") }
-                        if (p.party.phone.isNotBlank()) IconButton(onClick = { onMessage(p) }) { Icon(Icons.Default.Sms, "Send reminder") }
+                        if (p.party.phone.isNotBlank()) {
+                            IconButton(onClick = { onMessage(p) }) { Icon(Icons.Default.Sms, "Send SMS reminder") }
+                            IconButton(onClick = { onWhatsApp(p) }) { Icon(Icons.Default.Share, "Share WhatsApp reminder") }
+                        }
                         Spacer(Modifier.weight(1f)); TextButton(onClick = { onArchive(p.party.id) }) { Text("Archive") }
                     }
                 }

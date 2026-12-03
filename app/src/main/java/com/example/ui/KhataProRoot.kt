@@ -62,6 +62,8 @@ class KhataProViewModel(app: Application) : AndroidViewModel(app) {
     private val repo: LedgerRepository = services.ledger
     val parties = repo.observeActiveParties().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val transactions = repo.observeAllTransactions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val invoices = repo.observeAllInvoices().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val products = repo.observeAllProducts().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val dashboard = repo.observeDashboardSummary().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardSummary())
     val settings = services.settings.settingsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
     fun saveParty(value: PartyEntity, done: (Result<Long>) -> Unit) = viewModelScope.launch { done(runCatching { repo.saveParty(value) }) }
@@ -82,6 +84,36 @@ class KhataProViewModel(app: Application) : AndroidViewModel(app) {
             val pref = services.settings.settingsFlow.first()
             withContext(Dispatchers.IO) { services.pdfReports.generatePartyStatementPdf(pref, party, entries) }
         })
+    }
+    fun createInvoice(partyId: Long, partyName: String, description: String, amountPaise: Long, gst: Boolean, credit: Boolean, done: (Result<Long>) -> Unit) = viewModelScope.launch {
+        done(runCatching {
+            val tax = if (gst) MoneyUtils.calculateTaxPaise(amountPaise, 1_800) else 0L
+            val total = amountPaise + tax
+            val number = repo.generateNextInvoiceNumber()
+            repo.saveInvoice(
+                InvoiceEntity(
+                    invoiceNumber = number,
+                    partyId = partyId,
+                    partyName = partyName,
+                    invoiceType = if (credit) InvoiceType.CREDIT_BILL.name else InvoiceType.CASH_BILL.name,
+                    isGst = gst,
+                    subtotalPaise = amountPaise,
+                    taxPaise = tax,
+                    grandTotalPaise = total,
+                    paidAmountPaise = if (credit) 0L else total,
+                    status = if (credit) InvoiceStatus.UNPAID.name else InvoiceStatus.PAID.name
+                ),
+                listOf(InvoiceItemEntity(invoiceId = 0L, description = description, unitPricePaise = amountPaise, taxRateBps = if (gst) 1_800 else 0)),
+                linkUnpaidToLedger = credit,
+                deductInventoryOnNewInvoice = false
+            )
+        })
+    }
+    fun saveProduct(product: ProductEntity, done: (Result<Long>) -> Unit) = viewModelScope.launch {
+        done(runCatching { repo.saveProduct(product) })
+    }
+    fun adjustStock(id: Long, type: StockMovementType, qty: Long, price: Long, note: String, done: (Result<Unit>) -> Unit) = viewModelScope.launch {
+        done(runCatching { repo.adjustStock(id, type, qty, price, note) })
     }
     fun csv(done: (Result<File>) -> Unit) = viewModelScope.launch { done(runCatching { services.backup.exportLedgerToCsvFile() }) }
     fun backup(uri: Uri, done: (Boolean) -> Unit) = viewModelScope.launch { done(services.backup.writeBackupToUri(uri)) }
@@ -108,6 +140,8 @@ fun KhataProRoot(app: KhataProApp) {
     val vm: KhataProViewModel = viewModel(factory = remember(app) { KhataProVmFactory(app) })
     val parties by vm.parties.collectAsStateWithLifecycle()
     val txns by vm.transactions.collectAsStateWithLifecycle()
+    val invoices by vm.invoices.collectAsStateWithLifecycle()
+    val products by vm.products.collectAsStateWithLifecycle()
     val summary by vm.dashboard.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(AppTab.HOME.name) }
@@ -209,9 +243,22 @@ fun KhataProRoot(app: KhataProApp) {
                 AppTab.TRANSACTIONS -> Transactions(txns,
                     onEdit = { txnDraft = it; txnOpen = true },
                     onDelete = { deleteEntry(it.transaction.id) })
-                AppTab.REPORTS -> Reports(parties,
+                AppTab.REPORTS -> BusinessHub(
+                    parties = parties,
+                    invoices = invoices,
+                    products = products,
                     onCsv = { vm.csv { r -> r.onSuccess { notify(if (CommunicationUtils.shareFile(context, it, "text/csv", "Share ledger")) "CSV ready to share." else "Could not share CSV.") }.onFailure { notify(it.message ?: "Export failed.") } } },
-                    onPdf = { p -> vm.statement(p.party.id) { r -> r.onSuccess { notify(if (CommunicationUtils.shareFile(context, it, "application/pdf", "Share statement")) "Statement ready to share." else "Could not share statement.") }.onFailure { notify(it.message ?: "Statement failed.") } } })
+                    onPdf = { p -> vm.statement(p.party.id) { r -> r.onSuccess { notify(if (CommunicationUtils.shareFile(context, it, "application/pdf", "Share statement")) "Statement ready to share." else "Could not share statement.") }.onFailure { notify(it.message ?: "Statement failed.") } } },
+                    onInvoice = { id, name, description, amount, gst, credit -> vm.createInvoice(id, name, description, amount, gst, credit) { r ->
+                        r.onSuccess { notify("Invoice saved to the ledger.") }.onFailure { notify(it.message ?: "Could not save invoice.") }
+                    } },
+                    onProduct = { product -> vm.saveProduct(product) { r ->
+                        r.onSuccess { notify("Product saved.") }.onFailure { notify(it.message ?: "Could not save product.") }
+                    } },
+                    onStock = { id, type, qty, price, note -> vm.adjustStock(id, type, qty, price, note) { r ->
+                        r.onSuccess { notify("Stock updated.") }.onFailure { notify(it.message ?: "Could not update stock.") }
+                    } }
+                )
                 AppTab.SETTINGS -> Settings(settings,
                     onSave = { n, o, p, a, g, u -> vm.saveProfile(n, o, p, a, g, u) { notify("Business profile saved.") } },
                     onTheme = vm::theme, onLanguage = vm::language,

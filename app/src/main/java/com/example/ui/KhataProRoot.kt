@@ -12,7 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -151,7 +151,7 @@ fun KhataProRoot(app: KhataProApp) {
                 val icon = when (item) {
                     AppTab.HOME -> Icons.Default.Home
                     AppTab.CUSTOMERS -> Icons.Default.People
-                    AppTab.TRANSACTIONS -> Icons.AutoMirrored.Filled.ReceiptLong
+                    AppTab.TRANSACTIONS -> Icons.Default.ReceiptLong
                     AppTab.REPORTS -> Icons.Default.Assessment
                     AppTab.SETTINGS -> Icons.Default.Settings
                 }
@@ -238,7 +238,7 @@ fun KhataProRoot(app: KhataProApp) {
             confirmButton = { TextButton(enabled = report.canImport, onClick = { scope.launch {
                 val result = app.importer.executeImport(report, DuplicatePolicy.SKIP_DUPLICATES)
                 importPreview = null
-                notify(if (result.success) "Imported " + result.partiesImported + " accounts and " + result.transactionsImported + " entries. Balance verification: " + if (result.balanceVerified) "passed." else "review needed." else result.errorMessage ?: "Import failed; changes rolled back.")
+                notify(if (result.success) { "Imported " + result.partiesImported + " accounts and " + result.transactionsImported + " entries. Balance verification: " + (if (result.balanceVerified) "passed." else "review needed.") } else { result.errorMessage ?: "Import failed; changes rolled back." })
             } }) { Text("Import safely") } },
             dismissButton = { TextButton(onClick = { importPreview = null }) { Text("Cancel") } })
     }

@@ -21,8 +21,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -34,6 +36,7 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +44,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.local.dao.PartyWithSummary
+import com.example.data.local.entity.CommunicationLogEntity
 import com.example.data.local.entity.PaymentMethod
 import com.example.data.local.entity.TransactionEntity
 import com.example.data.local.entity.TransactionType
@@ -70,6 +76,8 @@ import com.example.ui.i18n.LocalKhataStrings
 import com.example.ui.theme.LocalKhataColors
 import com.example.ui.viewmodel.KhataProViewModel
 import com.example.util.AttachmentStorage
+import com.example.util.CalculatorUtils
+import com.example.util.CommunicationUtils
 import com.example.util.DateUtils
 import com.example.util.MoneyUtils
 import java.io.File
@@ -98,6 +106,7 @@ fun TransactionEditorDialog(
     val strings = LocalKhataStrings.current
     val khataColors = LocalKhataColors.current
 
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     var existingTxn by remember { mutableStateOf<TransactionEntity?>(null) }
     var selectedPartyId by remember { mutableStateOf(preselectedPartyId ?: activeParties.firstOrNull()?.party?.id) }
     var partyDropdownExpanded by remember { mutableStateOf(false) }
@@ -112,9 +121,22 @@ fun TransactionEditorDialog(
     var dueDate by remember { mutableStateOf<Long?>(null) }
     var category by remember { mutableStateOf("") }
     var attachmentPath by remember { mutableStateOf<String?>(null) }
+    var sendInstantSms by remember(editingTransactionId, settings.autoSmsOnPaymentEnabled) {
+        mutableStateOf(editingTransactionId == null && settings.autoSmsOnPaymentEnabled)
+    }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var duplicateWarning by remember { mutableStateOf<String?>(null) }
     var showAuditLogs by remember { mutableStateOf(false) }
+    var showCalculatorBar by remember { mutableStateOf(false) }
+    val evaluatedCalcValue = remember(amountStr) {
+        if (CalculatorUtils.isArithmeticExpression(amountStr)) {
+            CalculatorUtils.evaluateExpression(amountStr)
+        } else null
+    }
+
+    val selectedPartySummary = remember(activeParties, selectedPartyId) {
+        activeParties.firstOrNull { it.party.id == selectedPartyId }
+    }
 
     val entityAuditLogs by viewModel
         .observeEntityAuditLogs("TRANSACTION", editingTransactionId ?: -1L)
@@ -156,7 +178,18 @@ fun TransactionEditorDialog(
             errorMsg = "Please select a customer or supplier first."
             return
         }
-        val paise = MoneyUtils.parseRupeesToPaise(amountStr)
+        val resolvedAmountStr = if (CalculatorUtils.isArithmeticExpression(amountStr)) {
+            val evaluated = CalculatorUtils.evaluateExpression(amountStr)
+            if (evaluated != null && evaluated > 0.0) {
+                CalculatorUtils.formatResultForInput(evaluated)
+            } else {
+                errorMsg = "Invalid calculation expression. Please check your formula."
+                return
+            }
+        } else {
+            amountStr
+        }
+        val paise = MoneyUtils.parseRupeesToPaise(resolvedAmountStr)
         if (paise == null || paise <= 0L) {
             errorMsg = "Please enter a valid positive ₹ amount."
             return
@@ -183,6 +216,48 @@ fun TransactionEditorDialog(
             when (result) {
                 is SaveTransactionResult.Success -> {
                     duplicateWarning = null
+                    val partySummary = selectedPartySummary
+                    val party = partySummary?.party
+                    if (sendInstantSms && party != null && party.phone.isNotBlank()) {
+                        val oldDelta = existingTxn?.let { prev ->
+                            if (prev.partyId == party.id) {
+                                if (prev.type == TransactionType.YOU_GAVE.name) prev.amountPaise else -prev.amountPaise
+                            } else 0L
+                        } ?: 0L
+                        val newDelta = if (txnType == TransactionType.YOU_GAVE) paise else -paise
+                        val updatedBalancePaise = partySummary.netBalancePaise - oldDelta + newDelta
+
+                        val template = if (txnType == TransactionType.YOU_GOT) {
+                            settings.customReceiptTemplate.ifBlank {
+                                CommunicationUtils.defaultReceiptTemplate(settings.language)
+                            }
+                        } else {
+                            CommunicationUtils.defaultCreditConfirmationTemplate(settings.language)
+                        }
+                        val smsMessage = CommunicationUtils.renderTemplate(
+                            template = template,
+                            businessName = settings.businessName,
+                            customerName = party.name,
+                            amountPaise = paise,
+                            balancePaise = updatedBalancePaise,
+                            dateMillis = timestamp,
+                            method = paymentMethod.displayName,
+                            note = note.ifBlank { description },
+                            merchantUpiId = settings.merchantUpiId
+                        )
+                        val opened = CommunicationUtils.openSmsComposer(context, party.phone, smsMessage)
+                        viewModel.recordCommunication(
+                            CommunicationLogEntity(
+                                partyId = party.id,
+                                partyName = party.name,
+                                channel = "SMS_INTENT",
+                                messageType = if (txnType == TransactionType.YOU_GOT) "PAYMENT_RECEIPT" else "CREDIT_CONFIRMATION",
+                                recipientPhone = party.phone,
+                                messagePreview = smsMessage,
+                                status = if (opened) "OPENED_SMS_APP" else "FAILED_NO_SMS_APP"
+                            )
+                        )
+                    }
                     onDismiss()
                 }
                 is SaveTransactionResult.DuplicateDetected -> {
@@ -304,14 +379,108 @@ fun TransactionEditorDialog(
                 OutlinedTextField(
                     value = amountStr,
                     onValueChange = { amountStr = it; errorMsg = null },
-                    label = { Text("${strings.amount} *") },
+                    label = { Text("${strings.amount} * (e.g. 500 or 12*35+80)") },
                     prefix = { Text("₹ ") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showCalculatorBar = !showCalculatorBar },
+                            modifier = Modifier.testTag("txn_calculator_toggle")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Calculate,
+                                contentDescription = "Toggle built-in ledger calculator",
+                                tint = if (showCalculatorBar || evaluatedCalcValue != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (showCalculatorBar) KeyboardType.Text else KeyboardType.Decimal
+                    ),
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("txn_amount_input")
                 )
+
+                if (showCalculatorBar || evaluatedCalcValue != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("txn_calculator_bar")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("+", "-", "×", "÷").forEach { op ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (amountStr.isNotEmpty() && amountStr.last() !in setOf('+', '-', '*', '×', '/', '÷')) {
+                                                amountStr += op
+                                            }
+                                        },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).height(38.dp)
+                                    ) {
+                                        Text(op, style = MaterialTheme.typography.titleMedium)
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        val res = CalculatorUtils.evaluateExpression(amountStr)
+                                        if (res != null && res > 0.0) {
+                                            amountStr = CalculatorUtils.formatResultForInput(res)
+                                        }
+                                    },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                                    modifier = Modifier.weight(1f).height(38.dp).testTag("txn_calc_equals")
+                                ) {
+                                    Text("=", style = MaterialTheme.typography.titleMedium)
+                                }
+                                TextButton(
+                                    onClick = { amountStr = "" },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
+                                    modifier = Modifier.height(38.dp)
+                                ) {
+                                    Text("C")
+                                }
+                            }
+                            if (evaluatedCalcValue != null && evaluatedCalcValue > 0.0) {
+                                val formattedRes = CalculatorUtils.formatResultForInput(evaluatedCalcValue)
+                                val previewPaise = MoneyUtils.parseRupeesToPaise(formattedRes) ?: 0L
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Total: ${MoneyUtils.formatRupees(previewPaise)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            val formula = amountStr.trim()
+                                            amountStr = formattedRes
+                                            if (note.isBlank()) {
+                                                note = "Calc: $formula = ₹$formattedRes"
+                                            } else if (!note.contains(formula)) {
+                                                note = "$note (Calc: $formula)"
+                                            }
+                                        },
+                                        label = { Text("Apply + Save Formula", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 DatePickerField(
                     label = strings.date,
@@ -416,6 +585,46 @@ fun TransactionEditorDialog(
                                 .clip(RoundedCornerShape(12.dp))
                         )
                     }
+                }
+
+                // Instant SMS on Payment/Entry Save toggle
+                val hasPhone = !selectedPartySummary?.party?.phone.isNullOrBlank()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Outlined.Sms,
+                            contentDescription = null,
+                            tint = if (hasPhone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                "Send Instant SMS on Save",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                if (hasPhone) "Opens SMS app instantly with receipt & updated balance"
+                                else "Add a mobile number for this account to send SMS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = sendInstantSms && hasPhone,
+                        onCheckedChange = { sendInstantSms = it },
+                        enabled = hasPhone,
+                        modifier = Modifier.testTag("txn_instant_sms_switch")
+                    )
                 }
 
                 if (editingTransactionId != null) {

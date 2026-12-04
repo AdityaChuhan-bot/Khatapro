@@ -55,6 +55,8 @@ import com.example.data.local.entity.TransactionType
 import com.example.ui.i18n.LocalKhataStrings
 import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.BillingScreen
+import com.example.ui.screens.BusinessCardScreen
+import com.example.ui.screens.CashbookScreen
 import com.example.ui.screens.CustomersScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ImportWizardScreen
@@ -80,6 +82,8 @@ const val ROUTE_IMPORT_WIZARD = "import_wizard"
 const val ROUTE_REMINDERS = "reminders"
 const val ROUTE_BILLING = "billing"
 const val ROUTE_INVENTORY = "inventory"
+const val ROUTE_CASHBOOK = "cashbook"
+const val ROUTE_BUSINESS_CARD = "business_card"
 const val ROUTE_UPI_QR = "upi_qr?partyId={partyId}&amountPaise={amountPaise}"
 
 private data class TopLevelDestination(
@@ -273,6 +277,8 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                     txnModalRequest = TransactionModalRequest(editingTransactionId = txnId)
                                 },
                                 onOpenImport = { navController.navigate(ROUTE_IMPORT_WIZARD) },
+                                onOpenCashbook = { navController.navigate(ROUTE_CASHBOOK) },
+                                onOpenBusinessCard = { navController.navigate(ROUTE_BUSINESS_CARD) },
                                 onOpenReminders = { navController.navigate(ROUTE_REMINDERS) },
                                 onOpenBilling = { navController.navigate(ROUTE_BILLING) },
                                 onOpenInventory = { navController.navigate(ROUTE_INVENTORY) },
@@ -324,6 +330,7 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 onDisablePin = viewModel::disablePin,
                                 onSetBiometricEnabled = viewModel::setBiometricEnabled,
                                 onSetAutoBackupEnabled = viewModel::setAutoBackupEnabled,
+                                onSetAutoSmsOnPaymentEnabled = viewModel::setAutoSmsOnPaymentEnabled,
                                 onUpdateTemplates = viewModel::updateMessageTemplates,
                                 onCreateLocalBackup = viewModel::createLocalBackup,
                                 onExportBackupToUri = viewModel::exportBackupToUri,
@@ -398,6 +405,20 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 products = allProducts,
                                 movements = stockMovements,
                                 onBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        composable(ROUTE_CASHBOOK) {
+                            CashbookScreen(
+                                viewModel = viewModel,
+                                onNavigateBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        composable(ROUTE_BUSINESS_CARD) {
+                            BusinessCardScreen(
+                                viewModel = viewModel,
+                                onNavigateBack = { navController.popBackStack() }
                             )
                         }
 

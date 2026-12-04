@@ -84,6 +84,7 @@ data class PartyEntity(
     val openingBalancePaise: Long = 0L,
     val isArchived: Boolean = false,
     val externalSourceId: String? = null,
+    val nextDueDate: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -276,3 +277,33 @@ data class StockMovementEntity(
     val linkedInvoiceId: Long? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
+
+enum class CashbookType(val displayName: String) {
+    CASH_IN("Cash In"),
+    CASH_OUT("Cash Out")
+}
+
+/**
+ * Daily Cashbook entry for shop cash-in (sales/receipts) and cash-out (expenses/purchases).
+ */
+@Entity(
+    tableName = "cashbook_entries",
+    indices = [
+        Index(value = ["timestamp"]),
+        Index(value = ["type"]),
+        Index(value = ["isDeleted"])
+    ]
+)
+data class CashbookEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val type: String, // CASH_IN or CASH_OUT
+    val amountPaise: Long,
+    val category: String = "Cash Sale",
+    val paymentMethod: String = PaymentMethod.CASH.name,
+    val description: String = "",
+    val timestamp: Long = System.currentTimeMillis(),
+    val isDeleted: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+

@@ -3,6 +3,7 @@
     <cache-path name="shared_reports" path="reports/" />
     <cache-path name="shared_invoices" path="invoices/" />
     <cache-path name="shared_exports" path="exports/" />
+    <cache-path name="shared_cards" path="cards/" />
     <files-path name="backups" path="backups/" />
     <files-path name="auto_backups" path="auto_backups/" />
     <files-path name="attachments" path="attachments/" />

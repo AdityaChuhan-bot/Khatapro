@@ -8,6 +8,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.CashbookEntryEntity
 import com.example.data.local.entity.CommunicationLogEntity
 import com.example.data.local.entity.InvoiceEntity
 import com.example.data.local.entity.InvoiceItemEntity
@@ -91,6 +92,9 @@ interface PartyDao {
 
     @Query("UPDATE parties SET isArchived = :archived, updatedAt = :updatedAt WHERE id = :partyId")
     suspend fun setArchived(partyId: Long, archived: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE parties SET nextDueDate = :nextDueDate, updatedAt = :updatedAt WHERE id = :partyId")
+    suspend fun updateNextDueDate(partyId: Long, nextDueDate: Long?, updatedAt: Long = System.currentTimeMillis())
 
     @Delete
     suspend fun deleteParty(party: PartyEntity)
@@ -302,3 +306,31 @@ interface InventoryDao {
     @Query("DELETE FROM stock_movements")
     suspend fun deleteAllMovements()
 }
+
+@Dao
+interface CashbookDao {
+    @Query("SELECT * FROM cashbook_entries WHERE isDeleted = 0 ORDER BY timestamp DESC, id DESC")
+    fun observeActiveEntries(): Flow<List<CashbookEntryEntity>>
+
+    @Query("SELECT * FROM cashbook_entries ORDER BY timestamp ASC, id ASC")
+    suspend fun getAllEntriesOnce(): List<CashbookEntryEntity>
+
+    @Query("SELECT * FROM cashbook_entries WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): CashbookEntryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEntry(entry: CashbookEntryEntity): Long
+
+    @Update
+    suspend fun updateEntry(entry: CashbookEntryEntity)
+
+    @Query("UPDATE cashbook_entries SET isDeleted = 1, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun softDeleteEntry(id: Long, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE cashbook_entries SET isDeleted = 0, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun restoreEntry(id: Long, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM cashbook_entries")
+    suspend fun deleteAllEntries()
+}
+

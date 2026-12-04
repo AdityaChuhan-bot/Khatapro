@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -71,6 +73,8 @@ fun DashboardScreen(
     onOpenParty: (Long) -> Unit,
     onOpenTransaction: (Long) -> Unit,
     onOpenImport: () -> Unit,
+    onOpenCashbook: () -> Unit,
+    onOpenBusinessCard: () -> Unit,
     onOpenReminders: () -> Unit,
     onOpenBilling: () -> Unit,
     onOpenInventory: () -> Unit,
@@ -259,6 +263,18 @@ fun DashboardScreen(
                     highlight = true,
                     testTag = "quick_import_okcredit",
                     onClick = onOpenImport
+                )
+                QuickActionChip(
+                    icon = Icons.Outlined.AccountBalanceWallet,
+                    label = "Cashbook",
+                    testTag = "quick_cashbook",
+                    onClick = onOpenCashbook
+                )
+                QuickActionChip(
+                    icon = Icons.Outlined.Badge,
+                    label = "Business Card",
+                    testTag = "quick_business_card",
+                    onClick = onOpenBusinessCard
                 )
                 QuickActionChip(
                     icon = Icons.Outlined.NotificationsActive,

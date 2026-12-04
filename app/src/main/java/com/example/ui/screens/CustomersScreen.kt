@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,11 +26,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +65,7 @@ import com.example.ui.i18n.LocalKhataStrings
 import com.example.ui.theme.KhataNumericTypography
 import com.example.ui.theme.LocalKhataColors
 import com.example.util.AttachmentStorage
+import com.example.util.ContactPickerUtils
 import com.example.util.DateUtils
 import com.example.util.MoneyUtils
 import kotlin.math.abs
@@ -83,11 +87,30 @@ fun CustomersScreen(
     val strings = LocalKhataStrings.current
     val khataColors = LocalKhataColors.current
 
+    val context = LocalContext.current
     var selectedType by remember { mutableStateOf(PartyType.CUSTOMER) }
     var showArchived by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var sortOrder by remember { mutableStateOf(PartySortOrder.RECENT) }
     var showAddPartyDialog by remember { mutableStateOf(false) }
+    var prefillPartyFromContact by remember { mutableStateOf<PartyEntity?>(null) }
+
+    val quickContactLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            val picked = ContactPickerUtils.extractContactFromUri(context, uri)
+            if (picked != null) {
+                prefillPartyFromContact = PartyEntity(
+                    name = picked.name,
+                    phone = picked.phone,
+                    type = selectedType.name
+                )
+                showAddPartyDialog = true
+            }
+        }
+    }
 
     val sourceList = if (showArchived) archivedParties else activeParties
     val filteredList = remember(sourceList, selectedType, searchQuery, sortOrder) {
@@ -128,14 +151,35 @@ fun CustomersScreen(
                 text = if (selectedType == PartyType.CUSTOMER) strings.customers else strings.suppliers,
                 style = MaterialTheme.typography.headlineSmall
             )
-            Button(
-                onClick = { showAddPartyDialog = true },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.testTag("add_party_button")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (selectedType == PartyType.CUSTOMER) "Add Customer" else "Add Supplier")
+                FilledTonalIconButton(
+                    onClick = {
+                        runCatching {
+                            quickContactLauncher.launch(ContactPickerUtils.buildPickPhoneContactIntent())
+                        }
+                    },
+                    modifier = Modifier.testTag("pick_contact_quick_button")
+                ) {
+                    Icon(
+                        Icons.Outlined.Contacts,
+                        contentDescription = "Add from Phone Contacts"
+                    )
+                }
+                Button(
+                    onClick = {
+                        prefillPartyFromContact = null
+                        showAddPartyDialog = true
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("add_party_button")
+                ) {
+                    Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (selectedType == PartyType.CUSTOMER) "Add Customer" else "Add Supplier")
+                }
             }
         }
 
@@ -325,12 +369,16 @@ fun CustomersScreen(
 
     if (showAddPartyDialog) {
         PartyEditorDialog(
-            initialParty = null,
+            initialParty = prefillPartyFromContact,
             defaultType = selectedType,
-            onDismiss = { showAddPartyDialog = false },
+            onDismiss = {
+                showAddPartyDialog = false
+                prefillPartyFromContact = null
+            },
             onSave = { party ->
                 onSaveParty(party)
                 showAddPartyDialog = false
+                prefillPartyFromContact = null
             }
         )
     }
@@ -375,11 +423,27 @@ fun PartyEditorDialog(
         }
     }
 
+    val contactPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            val picked = ContactPickerUtils.extractContactFromUri(context, uri)
+            if (picked != null) {
+                name = picked.name
+                if (picked.phone.isNotBlank()) phone = picked.phone
+                errorMsg = null
+            } else {
+                errorMsg = "Could not read selected contact details."
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                if (initialParty == null) "Add ${if (partyType == PartyType.CUSTOMER) "Customer" else "Supplier"}"
+                if (initialParty == null || initialParty.id == 0L) "Add ${if (partyType == PartyType.CUSTOMER) "Customer" else "Supplier"}"
                 else "Edit Account"
             )
         },
@@ -401,6 +465,23 @@ fun PartyEditorDialog(
                         onClick = { partyType = PartyType.SUPPLIER },
                         shape = SegmentedButtonDefaults.itemShape(1, 2)
                     ) { Text("Supplier") }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            contactPicker.launch(ContactPickerUtils.buildPickPhoneContactIntent())
+                        }.onFailure {
+                            errorMsg = "No contacts app available on this device."
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pick_from_contacts_button")
+                ) {
+                    Icon(Icons.Outlined.Contacts, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pick from Phone Contacts")
                 }
 
                 OutlinedTextField(

@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.room.withTransaction
 import com.example.data.local.KhataProDatabase
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.CashbookEntryEntity
+import com.example.data.local.entity.CashbookType
 import com.example.data.local.entity.CommunicationLogEntity
 import com.example.data.local.entity.InvoiceEntity
 import com.example.data.local.entity.InvoiceItemEntity
@@ -56,7 +58,7 @@ class BackupRestoreEngine(
 ) {
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
         private const val AUTO_BACKUP_DIR = "auto_backups"
         private const val MANUAL_BACKUP_DIR = "backups"
         private const val MAX_AUTO_BACKUPS = 7
@@ -71,6 +73,7 @@ class BackupRestoreEngine(
         val invoiceItems = db.invoiceDao().getAllInvoiceItemsOnce()
         val products = db.inventoryDao().getAllProductsOnce()
         val movements = db.inventoryDao().getAllMovementsOnce()
+        val cashbookEntries = db.cashbookDao().getAllEntriesOnce()
 
         val dataObj = JSONObject().apply {
             put("parties", JSONArray().apply {
@@ -82,6 +85,7 @@ class BackupRestoreEngine(
                         put("openingBalancePaise", p.openingBalancePaise)
                         put("isArchived", p.isArchived)
                         put("externalSourceId", p.externalSourceId ?: JSONObject.NULL)
+                        put("nextDueDate", p.nextDueDate ?: JSONObject.NULL)
                         put("createdAt", p.createdAt); put("updatedAt", p.updatedAt)
                     })
                 }
@@ -172,6 +176,16 @@ class BackupRestoreEngine(
                         put("unitPricePaise", m.unitPricePaise); put("note", m.note)
                         put("linkedInvoiceId", m.linkedInvoiceId ?: JSONObject.NULL)
                         put("timestamp", m.timestamp)
+                    })
+                }
+            })
+            put("cashbook_entries", JSONArray().apply {
+                cashbookEntries.forEach { c ->
+                    put(JSONObject().apply {
+                        put("id", c.id); put("type", c.type); put("amountPaise", c.amountPaise)
+                        put("category", c.category); put("paymentMethod", c.paymentMethod)
+                        put("description", c.description); put("timestamp", c.timestamp)
+                        put("isDeleted", c.isDeleted); put("createdAt", c.createdAt); put("updatedAt", c.updatedAt)
                     })
                 }
             })
@@ -292,6 +306,7 @@ class BackupRestoreEngine(
                 db.inventoryDao().deleteAllProducts()
                 db.communicationLogDao().deleteAllLogs()
                 db.auditLogDao().deleteAllLogs()
+                db.cashbookDao().deleteAllEntries()
                 db.partyDao().deleteAllParties()
 
                 dataObj.optJSONArray("parties")?.let { arr ->
@@ -306,6 +321,7 @@ class BackupRestoreEngine(
                                 openingBalancePaise = o.optLong("openingBalancePaise", 0L),
                                 isArchived = o.optBoolean("isArchived", false),
                                 externalSourceId = o.optNullableString("externalSourceId"),
+                                nextDueDate = o.optNullableLong("nextDueDate"),
                                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                                 updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
                             )
@@ -454,6 +470,26 @@ class BackupRestoreEngine(
                     }
                 }
 
+                dataObj.optJSONArray("cashbook_entries")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        db.cashbookDao().insertEntry(
+                            CashbookEntryEntity(
+                                id = o.getLong("id"),
+                                type = o.optString("type", CashbookType.CASH_IN.name),
+                                amountPaise = o.optLong("amountPaise", 0L),
+                                category = o.optString("category", "Cash Sale"),
+                                paymentMethod = o.optString("paymentMethod", "CASH"),
+                                description = o.optString("description", ""),
+                                timestamp = o.optLong("timestamp", System.currentTimeMillis()),
+                                isDeleted = o.optBoolean("isDeleted", false),
+                                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                            )
+                        )
+                    }
+                }
+
                 db.auditLogDao().insertLog(
                     AuditLogEntity(
                         entityType = "BACKUP", entityId = 0L, action = "BACKUP_RESTORE",
@@ -499,6 +535,38 @@ class BackupRestoreEngine(
         }
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val file = File(dir, "KhataPro_Ledger_${DateUtils.formatFileTimestamp()}.csv")
+        file.writeText(sb.toString(), Charsets.UTF_8)
+        return file
+    }
+
+    suspend fun exportCashbookToCsvFile(
+        fromMillis: Long? = null,
+        toMillis: Long? = null
+    ): File {
+        val entries = db.cashbookDao().getAllEntriesOnce()
+            .filter { !it.isDeleted }
+            .filter { (fromMillis == null || it.timestamp >= fromMillis) && (toMillis == null || it.timestamp <= toMillis) }
+            .sortedBy { it.timestamp }
+
+        val sb = StringBuilder()
+        sb.appendLine("Date,Type,Cash In (INR),Cash Out (INR),Category,Payment Mode,Description")
+        for (e in entries) {
+            val cashIn = if (e.type == CashbookType.CASH_IN.name) MoneyUtils.paiseToPlainRupees(e.amountPaise) else ""
+            val cashOut = if (e.type == CashbookType.CASH_OUT.name) MoneyUtils.paiseToPlainRupees(e.amountPaise) else ""
+            sb.appendLine(
+                listOf(
+                    DateUtils.formatDateTime(e.timestamp),
+                    if (e.type == CashbookType.CASH_IN.name) "Cash In" else "Cash Out",
+                    cashIn,
+                    cashOut,
+                    e.category,
+                    e.paymentMethod,
+                    e.description
+                ).joinToString(",") { csvEscape(it) }
+            )
+        }
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(dir, "KhataPro_Cashbook_${DateUtils.formatFileTimestamp()}.csv")
         file.writeText(sb.toString(), Charsets.UTF_8)
         return file
     }

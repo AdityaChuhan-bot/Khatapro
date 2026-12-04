@@ -16,6 +16,7 @@ import com.example.data.local.ThemeMode
 import com.example.data.local.dao.PartyWithSummary
 import com.example.data.local.dao.TransactionWithParty
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.CashbookEntryEntity
 import com.example.data.local.entity.CommunicationLogEntity
 import com.example.data.local.entity.InvoiceEntity
 import com.example.data.local.entity.InvoiceItemEntity
@@ -104,6 +105,9 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
     val recentStockMovements: StateFlow<List<StockMovementEntity>> = repository.observeRecentStockMovements()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val cashbookEntries: StateFlow<List<CashbookEntryEntity>> = repository.observeCashbookEntries()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _uiMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val uiMessage: SharedFlow<String> = _uiMessage.asSharedFlow()
 
@@ -171,6 +175,13 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
             repository.deleteParty(partyId)
             emitMessage("Account deleted")
             onDeleted()
+        }
+    }
+
+    fun updatePartyNextDueDate(partyId: Long, nextDueDate: Long?) {
+        viewModelScope.launch {
+            repository.updatePartyNextDueDate(partyId, nextDueDate)
+            emitMessage(if (nextDueDate != null) "Collection due date set" else "Collection due date cleared")
         }
     }
 
@@ -284,6 +295,48 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.deleteProduct(productId)
             emitMessage("Product removed")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // DAILY CASHBOOK
+    // -------------------------------------------------------------------------
+
+    fun saveCashbookEntry(entry: CashbookEntryEntity, onSaved: () -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { repository.saveCashbookEntry(entry) }
+                .onSuccess {
+                    emitMessage(if (entry.id == 0L) "Cashbook entry saved" else "Cashbook entry updated")
+                    onSaved()
+                }
+                .onFailure { emitMessage(it.message ?: "Failed to save cashbook entry") }
+        }
+    }
+
+    fun deleteCashbookEntry(entryId: Long, onDeleted: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val deleted = repository.softDeleteCashbookEntry(entryId)
+            if (deleted != null) {
+                onDeleted(deleted.id)
+            }
+        }
+    }
+
+    fun restoreCashbookEntry(entryId: Long) {
+        viewModelScope.launch {
+            repository.restoreCashbookEntry(entryId)
+            emitMessage("Cashbook entry restored")
+        }
+    }
+
+    fun exportCashbookCsv(fromMillis: Long? = null, toMillis: Long? = null, onFileReady: (File) -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    backupEngine.exportCashbookToCsvFile(fromMillis, toMillis)
+                }
+            }.onSuccess(onFileReady)
+                .onFailure { emitMessage("Cashbook CSV export failed: ${it.message}") }
         }
     }
 
@@ -570,6 +623,10 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
 
     fun setAutoBackupEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setAutoBackupEnabled(enabled) }
+    }
+
+    fun setAutoSmsOnPaymentEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAutoSmsOnPaymentEnabled(enabled) }
     }
 
     fun updateMessageTemplates(reminder: String, receipt: String) {

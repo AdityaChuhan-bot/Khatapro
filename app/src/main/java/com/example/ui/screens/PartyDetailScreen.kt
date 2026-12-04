@@ -27,12 +27,16 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.CreditCard
+import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -52,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,17 +73,23 @@ import com.example.data.local.entity.CommunicationLogEntity
 import com.example.data.local.entity.PartyType
 import com.example.data.local.entity.PaymentMethod
 import com.example.data.local.entity.TransactionType
+import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassCard
 import com.example.ui.components.HeroGlassCard
 import com.example.ui.components.PartyAvatar
+import com.example.ui.components.StatusPill
 import com.example.ui.i18n.LocalKhataStrings
 import com.example.ui.theme.KhataNumericTypography
 import com.example.ui.theme.LocalKhataColors
 import com.example.ui.viewmodel.KhataProViewModel
+import com.example.util.CardImageGenerator
 import com.example.util.CommunicationUtils
 import com.example.util.DateUtils
 import com.example.util.MoneyUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -99,10 +110,12 @@ fun PartyDetailScreen(
     val summary by viewModel.observePartySummary(partyId).collectAsStateWithLifecycle(initialValue = null)
     val ledgerEntries by viewModel.observePartyLedger(partyId).collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val scope = rememberCoroutineScope()
     var menuExpanded by remember { mutableStateOf(false) }
     var showEditPartyDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showReminderPreview by remember { mutableStateOf(false) }
+    var showDueDateDialog by remember { mutableStateOf(false) }
     var reminderChannel by remember { mutableStateOf("SMS") }
     var reminderDraft by remember { mutableStateOf("") }
 
@@ -146,6 +159,21 @@ fun PartyDetailScreen(
                 },
                 actions = {
                     if (party != null) {
+                        if (party.phone.isNotBlank()) {
+                            IconButton(
+                                onClick = {
+                                    val opened = CommunicationUtils.openDialer(context, party.phone)
+                                    if (!opened) viewModel.emitMessage("Could not open dialer")
+                                },
+                                modifier = Modifier.testTag("party_call_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Call,
+                                    contentDescription = "Call ${party.name}",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         Box {
                             IconButton(onClick = { menuExpanded = true }) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "Account options")
@@ -304,6 +332,71 @@ fun PartyDetailScreen(
                 }
             }
 
+            // Collection Due Date Bar (OKCredit-style payment promise / due reminder bar)
+            item {
+                val dueMillis = party.nextDueDate
+                val todayStart = DateUtils.startOfTodayMillis()
+                val daysDiff = dueMillis?.let {
+                    ((DateUtils.startOfTodayMillis(it) - todayStart) / 86_400_000L).toInt()
+                }
+                GlassCard(
+                    cornerRadius = 16.dp,
+                    onClick = { showDueDateDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("party_due_date_bar")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Event,
+                                contentDescription = "Collection due date",
+                                tint = when {
+                                    daysDiff != null && daysDiff < 0 && netBalance > 0 -> khataColors.payable
+                                    daysDiff != null && daysDiff == 0 -> khataColors.warning
+                                    else -> MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = if (dueMillis != null) "Collection Due Date" else "Set Collection Due Date",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = dueMillis?.let { DateUtils.formatShortDate(it) }
+                                        ?: "Tap to schedule a payment reminder date",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (daysDiff != null) {
+                            val (pillText, pillColor, pillBg) = when {
+                                daysDiff < 0 -> Triple("Overdue ${abs(daysDiff)}d", khataColors.payable, khataColors.payableContainer)
+                                daysDiff == 0 -> Triple("Due Today", khataColors.warning, khataColors.warningContainer)
+                                else -> Triple("In ${daysDiff}d", khataColors.receivable, khataColors.receivableContainer)
+                            }
+                            StatusPill(text = pillText, color = pillColor, containerColor = pillBg)
+                        } else {
+                            Text(
+                                text = "Set Date",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
             // Communication, Statement & UPI Action Strip
             item {
                 Row(
@@ -378,6 +471,47 @@ fun PartyDetailScreen(
                         icon = Icons.Outlined.QrCode2,
                         label = "UPI Collect",
                         onClick = { onOpenUpiCollect(party.id, abs(netBalance)) }
+                    )
+                    PartyActionPill(
+                        icon = Icons.Outlined.CreditCard,
+                        label = "Balance Card",
+                        onClick = {
+                            scope.launch {
+                                val file = withContext(Dispatchers.IO) {
+                                    CardImageGenerator.saveBalanceDueCardPng(
+                                        context = context,
+                                        businessName = settings.businessName,
+                                        businessPhone = settings.businessPhone,
+                                        partyName = party.name,
+                                        netBalancePaise = netBalance,
+                                        dueDateMillis = party.nextDueDate,
+                                        merchantUpiId = settings.merchantUpiId
+                                    )
+                                }
+                                if (file != null) {
+                                    val ok = CommunicationUtils.shareFile(
+                                        context = context,
+                                        file = file,
+                                        mimeType = "image/png",
+                                        chooserTitle = "Share Payment Balance Card",
+                                        caption = "Balance statement from ${settings.businessName} for ${party.name}: ${MoneyUtils.formatRupees(abs(netBalance))}"
+                                    )
+                                    viewModel.recordCommunication(
+                                        CommunicationLogEntity(
+                                            partyId = party.id,
+                                            partyName = party.name,
+                                            channel = "SHARESHEET",
+                                            messageType = "BALANCE_CARD",
+                                            recipientPhone = party.phone,
+                                            messagePreview = "Shared Balance Card PNG (${MoneyUtils.formatRupees(abs(netBalance))})",
+                                            status = if (ok) "SHARESHEET_OPENED" else "FAILED"
+                                        )
+                                    )
+                                } else {
+                                    viewModel.emitMessage("Could not generate balance card image")
+                                }
+                            }
+                        }
                     )
                 }
             }
@@ -627,6 +761,65 @@ fun PartyDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showReminderPreview = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showDueDateDialog && party != null) {
+        var draftDueMillis by remember(party.nextDueDate) { mutableStateOf(party.nextDueDate) }
+        val todayStart = DateUtils.startOfTodayMillis()
+        AlertDialog(
+            onDismissRequest = { showDueDateDialog = false },
+            title = { Text("Collection Due Date") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Choose a quick preset or pick any date to track expected collection from ${party.name}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            "Tomorrow" to 1,
+                            "+3 Days" to 3,
+                            "+7 Days" to 7,
+                            "+15 Days" to 15,
+                            "+30 Days" to 30
+                        ).forEach { (label, daysAhead) ->
+                            AssistChip(
+                                onClick = {
+                                    draftDueMillis = todayStart + daysAhead * 86_400_000L
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    DatePickerField(
+                        label = "Selected Due Date",
+                        selectedMillis = draftDueMillis,
+                        onDateSelected = { draftDueMillis = it },
+                        allowClear = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.updatePartyNextDueDate(party.id, draftDueMillis)
+                        showDueDateDialog = false
+                    },
+                    modifier = Modifier.testTag("save_due_date_btn")
+                ) {
+                    Text("Save Date")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDueDateDialog = false }) { Text("Cancel") }
             }
         )
     }

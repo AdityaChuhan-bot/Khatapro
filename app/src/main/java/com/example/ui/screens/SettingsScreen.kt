@@ -88,6 +88,7 @@ fun SettingsScreen(
     onDisablePin: () -> Unit,
     onSetBiometricEnabled: (Boolean) -> Unit,
     onSetAutoBackupEnabled: (Boolean) -> Unit,
+    onSetAutoSmsOnPaymentEnabled: (Boolean) -> Unit,
     onUpdateTemplates: (String, String) -> Unit,
     onCreateLocalBackup: (String?, (File) -> Unit) -> Unit,
     onExportBackupToUri: (Uri, String?) -> Unit,
@@ -472,6 +473,32 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Instant SMS on Payment Upload
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Instant SMS on Payment Entry", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Automatically opens your SMS app pre-filled with the payment receipt & updated balance as soon as a payment is saved",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Switch(
+                        checked = settings.autoSmsOnPaymentEnabled,
+                        onCheckedChange = onSetAutoSmsOnPaymentEnabled,
+                        modifier = Modifier.testTag("settings_auto_sms_switch")
+                    )
                 }
             }
         }

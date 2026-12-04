@@ -45,6 +45,24 @@ object CommunicationUtils {
     }
 
     /**
+     * Opens the device's Phone dialer pre-filled with the contact number.
+     * Zero CALL_PHONE permission required; user explicitly taps Call.
+     */
+    fun openDialer(context: Context, phone: String): Boolean {
+        val cleaned = phone.filter { it.isDigit() || it == '+' }
+        if (cleaned.isBlank()) return false
+        return try {
+            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(cleaned)}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Shares a message via WhatsApp if installed (targeting specific phone via wa.me or package share),
      * falling back cleanly to the Android Sharesheet.
      */

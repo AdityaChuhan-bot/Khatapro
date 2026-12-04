@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
@@ -42,6 +43,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -64,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.AppSettings
 import com.example.data.local.dao.PartyWithSummary
+import com.example.data.local.entity.CommunicationLogEntity
 import com.example.data.local.entity.PaymentMethod
 import com.example.data.local.entity.TransactionEntity
 import com.example.data.local.entity.TransactionType
@@ -120,7 +123,9 @@ fun UpiQrScreen(
         }
     }
 
-    val selectedParty = activeParties.firstOrNull { it.party.id == selectedPartyId }?.party
+    val selectedPartySummary = activeParties.firstOrNull { it.party.id == selectedPartyId }
+    val selectedParty = selectedPartySummary?.party
+    var sendInstantSms by remember(settings.autoSmsOnPaymentEnabled) { mutableStateOf(settings.autoSmsOnPaymentEnabled) }
     val amountPaise = MoneyUtils.parseRupeesToPaise(amountStr)
     val isValidUpi = UpiAndQrUtils.isValidUpiId(upiIdInput)
 
@@ -495,16 +500,43 @@ fun UpiQrScreen(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
+                val hasPhone = !selectedParty?.phone.isNullOrBlank()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            Icons.Outlined.Sms,
+                            contentDescription = null,
+                            tint = if (hasPhone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Send Instant SMS Receipt", style = MaterialTheme.typography.titleSmall)
+                    }
+                    Switch(
+                        checked = sendInstantSms && hasPhone,
+                        onCheckedChange = { sendInstantSms = it },
+                        enabled = hasPhone,
+                        modifier = Modifier.testTag("upi_instant_sms_switch")
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
                 Button(
                     enabled = selectedParty != null && amountPaise != null && amountPaise > 0L,
                     onClick = {
-                        val party = selectedParty ?: return@Button
+                        val partySummary = selectedPartySummary ?: return@Button
+                        val party = partySummary.party
                         val amt = amountPaise ?: return@Button
+                        val nowMillis = System.currentTimeMillis()
                         viewModel.saveTransaction(
                             TransactionEntity(
                                 partyId = party.id,
                                 type = TransactionType.YOU_GOT.name,
                                 amountPaise = amt,
+                                timestamp = nowMillis,
                                 description = "UPI Payment Received",
                                 note = paymentNote.ifBlank { "Paid via UPI" },
                                 paymentMethod = PaymentMethod.UPI.name,
@@ -513,6 +545,35 @@ fun UpiQrScreen(
                         ) { res ->
                             if (res is SaveTransactionResult.Success) {
                                 viewModel.emitMessage("Recorded ${MoneyUtils.formatRupees(amt)} UPI payment for ${party.name}")
+                                if (sendInstantSms && party.phone.isNotBlank()) {
+                                    val updatedBalance = partySummary.netBalancePaise - amt
+                                    val template = settings.customReceiptTemplate.ifBlank {
+                                        CommunicationUtils.defaultReceiptTemplate(settings.language)
+                                    }
+                                    val smsMsg = CommunicationUtils.renderTemplate(
+                                        template = template,
+                                        businessName = settings.businessName,
+                                        customerName = party.name,
+                                        amountPaise = amt,
+                                        balancePaise = updatedBalance,
+                                        dateMillis = nowMillis,
+                                        method = PaymentMethod.UPI.displayName,
+                                        note = paymentNote.ifBlank { "Paid via UPI" },
+                                        merchantUpiId = upiIdInput.trim()
+                                    )
+                                    val opened = CommunicationUtils.openSmsComposer(context, party.phone, smsMsg)
+                                    viewModel.recordCommunication(
+                                        CommunicationLogEntity(
+                                            partyId = party.id,
+                                            partyName = party.name,
+                                            channel = "SMS_INTENT",
+                                            messageType = "PAYMENT_RECEIPT",
+                                            recipientPhone = party.phone,
+                                            messagePreview = smsMsg,
+                                            status = if (opened) "OPENED_SMS_APP" else "FAILED_NO_SMS_APP"
+                                        )
+                                    )
+                                }
                                 onBack()
                             } else if (res is SaveTransactionResult.DuplicateDetected) {
                                 viewModel.emitMessage(res.message)

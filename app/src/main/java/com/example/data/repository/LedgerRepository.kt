@@ -5,6 +5,8 @@ import com.example.data.local.KhataProDatabase
 import com.example.data.local.dao.PartyWithSummary
 import com.example.data.local.dao.TransactionWithParty
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.CashbookEntryEntity
+import com.example.data.local.entity.CashbookType
 import com.example.data.local.entity.CommunicationLogEntity
 import com.example.data.local.entity.InvoiceEntity
 import com.example.data.local.entity.InvoiceItemEntity
@@ -68,6 +70,7 @@ class LedgerRepository(private val db: KhataProDatabase) {
     private val commLogDao = db.communicationLogDao()
     private val invoiceDao = db.invoiceDao()
     private val inventoryDao = db.inventoryDao()
+    private val cashbookDao = db.cashbookDao()
 
     fun observeActiveParties(): Flow<List<PartyWithSummary>> =
         partyDao.observePartiesWithSummary(archived = false)
@@ -102,6 +105,7 @@ class LedgerRepository(private val db: KhataProDatabase) {
     fun observeRecentStockMovements(): Flow<List<StockMovementEntity>> = inventoryDao.observeRecentMovements()
     fun observeProductMovements(productId: Long): Flow<List<StockMovementEntity>> =
         inventoryDao.observeMovementsForProduct(productId)
+    fun observeCashbookEntries(): Flow<List<CashbookEntryEntity>> = cashbookDao.observeActiveEntries()
 
     fun observePartyLedgerWithRunningBalances(partyId: Long): Flow<List<LedgerEntryWithRunningBalance>> {
         return combine(
@@ -251,6 +255,20 @@ class LedgerRepository(private val db: KhataProDatabase) {
                 entityId = partyId,
                 action = if (archived) "ARCHIVE" else "RESTORE",
                 summary = "${if (archived) "Archived" else "Restored"} '${party.name}'"
+            )
+        )
+    }
+
+    suspend fun updatePartyNextDueDate(partyId: Long, nextDueDate: Long?) = db.withTransaction {
+        val party = partyDao.getPartyById(partyId) ?: return@withTransaction
+        partyDao.updateNextDueDate(partyId, nextDueDate)
+        val label = nextDueDate?.let { DateUtils.formatShortDate(it) } ?: "Cleared"
+        auditLogDao.insertLog(
+            AuditLogEntity(
+                entityType = "PARTY",
+                entityId = partyId,
+                action = "UPDATE",
+                summary = "Updated collection due date for '${party.name}' to $label"
             )
         )
     }
@@ -619,6 +637,63 @@ class LedgerRepository(private val db: KhataProDatabase) {
 
     suspend fun deleteProduct(productId: Long) = db.withTransaction {
         inventoryDao.deleteProductById(productId)
+    }
+
+    suspend fun saveCashbookEntry(entry: CashbookEntryEntity): Long = db.withTransaction {
+        require(entry.amountPaise > 0L) { "Amount must be greater than ₹0." }
+        val now = System.currentTimeMillis()
+        if (entry.id == 0L) {
+            val id = cashbookDao.insertEntry(entry.copy(createdAt = now, updatedAt = now, isDeleted = false))
+            auditLogDao.insertLog(
+                AuditLogEntity(
+                    entityType = "CASHBOOK",
+                    entityId = id,
+                    action = "CREATE",
+                    summary = "${if (entry.type == CashbookType.CASH_IN.name) "Cash In" else "Cash Out"} ${MoneyUtils.formatRupees(entry.amountPaise)} (${entry.category})"
+                )
+            )
+            id
+        } else {
+            cashbookDao.updateEntry(entry.copy(updatedAt = now))
+            auditLogDao.insertLog(
+                AuditLogEntity(
+                    entityType = "CASHBOOK",
+                    entityId = entry.id,
+                    action = "UPDATE",
+                    summary = "Updated Cashbook ${MoneyUtils.formatRupees(entry.amountPaise)} (${entry.category})"
+                )
+            )
+            entry.id
+        }
+    }
+
+    suspend fun softDeleteCashbookEntry(entryId: Long): CashbookEntryEntity? = db.withTransaction {
+        val existing = cashbookDao.getById(entryId) ?: return@withTransaction null
+        if (existing.isDeleted) return@withTransaction existing
+        cashbookDao.softDeleteEntry(entryId)
+        auditLogDao.insertLog(
+            AuditLogEntity(
+                entityType = "CASHBOOK",
+                entityId = entryId,
+                action = "DELETE",
+                summary = "Deleted Cashbook ${MoneyUtils.formatRupees(existing.amountPaise)} (${existing.category})"
+            )
+        )
+        existing
+    }
+
+    suspend fun restoreCashbookEntry(entryId: Long) = db.withTransaction {
+        val existing = cashbookDao.getById(entryId) ?: return@withTransaction
+        if (!existing.isDeleted) return@withTransaction
+        cashbookDao.restoreEntry(entryId)
+        auditLogDao.insertLog(
+            AuditLogEntity(
+                entityType = "CASHBOOK",
+                entityId = entryId,
+                action = "RESTORE",
+                summary = "Restored Cashbook ${MoneyUtils.formatRupees(existing.amountPaise)}"
+            )
+        )
     }
 
     private fun partyToJson(p: PartyEntity): String = JSONObject().apply {

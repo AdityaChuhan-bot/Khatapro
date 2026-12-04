@@ -28,8 +28,10 @@ enum class DetectedBackupFormat(val label: String) {
     KHATAPRO_ENCRYPTED("KhataPro Encrypted Backup (AES-256-GCM)"),
     OKCREDIT_OR_LEDGER_JSON("JSON Ledger / OKCredit Export"),
     OKCREDIT_OR_LEDGER_CSV("CSV Ledger / Statement Export"),
+    OKCREDIT_OR_LEDGER_PDF("PDF Ledger / OKCredit Statement"),
     OKCREDIT_OR_LEDGER_SQLITE("SQLite Database (.db / .sqlite)"),
     ZIP_ARCHIVE("ZIP Archive"),
+    MULTI_FILE_BATCH("Multiple Backup Files (Merged)"),
     ENCRYPTED_OR_PROPRIETARY("Encrypted / Proprietary Binary"),
     CORRUPTED_OR_UNSUPPORTED("Corrupted or Unsupported Format")
 }
@@ -146,6 +148,158 @@ class OkCreditImportEngine(
         }
     }
 
+    suspend fun inspectUris(
+        items: List<Pair<Uri, String>>,
+        passphrase: String? = null
+    ): BackupInspectionReport {
+        if (items.isEmpty()) {
+            return corruptedReport("No files selected", 0L, "Please select at least one backup or PDF file.")
+        }
+        if (items.size == 1) {
+            return inspectUri(items.first().first, items.first().second, passphrase)
+        }
+        val inspectDir = File(context.cacheDir, "import_batch_${System.currentTimeMillis()}").apply { mkdirs() }
+        val stagedFiles = mutableListOf<Pair<File, String>>()
+        return try {
+            items.forEachIndexed { idx, (uri, displayName) ->
+                val safeName = displayName.ifBlank { "file_${idx + 1}" }
+                val tempFile = File(inspectDir, "batch_${idx}_${safeName.filter { it.isLetterOrDigit() || it == '.' || it == '_' }}")
+                val bytes = context.contentResolver.openInputStream(uri)?.use { readBoundedBytes(it, 40 * 1024 * 1024) }
+                if (bytes != null) {
+                    tempFile.writeBytes(bytes)
+                    stagedFiles.add(tempFile to safeName)
+                }
+            }
+            inspectMultipleFiles(stagedFiles, passphrase)
+        } catch (e: Exception) {
+            corruptedReport("${items.size} files", 0L, "Failed to read selected files: ${e.message ?: "Unknown I/O error"}")
+        } finally {
+            inspectDir.deleteRecursively()
+        }
+    }
+
+    suspend fun inspectMultipleFiles(
+        files: List<Pair<File, String>>,
+        passphrase: String? = null
+    ): BackupInspectionReport {
+        if (files.isEmpty()) {
+            return corruptedReport("No files selected", 0L, "No readable files were found in your selection.")
+        }
+        if (files.size == 1) {
+            return inspectFile(files.first().first, files.first().second, passphrase)
+        }
+
+        val totalSize = files.sumOf { it.first.length() }
+        val batchTitle = "${files.size} files (${files.joinToString(", ") { it.second }.take(60)})"
+        val mergedCategories = linkedSetOf("${files.size} Files Merged")
+        val mergedWarnings = mutableListOf<String>()
+        val mergedUnsupported = linkedSetOf<String>()
+
+        // Canonical party merging across all selected PDFs/files
+        val canonicalParties = linkedMapOf<String, ParsedImportParty>()
+        val allMergedTransactions = mutableListOf<ParsedImportTransaction>()
+        val seenCrossFileTxns = hashSetOf<String>()
+        var crossFileSkipped = 0
+        var requiresAnyPassphrase = false
+        var blockingCount = 0
+        val blockingDetails = mutableListOf<String>()
+        val remediation = linkedSetOf<String>()
+
+        for ((file, name) in files) {
+            val sub = inspectFile(file, name, passphrase)
+            if (sub.requiresPassphrase) requiresAnyPassphrase = true
+            if (sub.blockingErrorTitle != null && sub.parties.isEmpty() && sub.transactions.isEmpty()) {
+                blockingCount++
+                blockingDetails.add("[$name] ${sub.blockingErrorTitle}: ${sub.blockingErrorExplanation.orEmpty()}")
+                remediation.addAll(sub.remediationSteps)
+                continue
+            }
+
+            mergedCategories.addAll(sub.detectedCategories)
+            mergedWarnings.addAll(sub.warnings.map { "[$name] $it" })
+            mergedUnsupported.addAll(sub.unsupportedFields.map { "$name: $it" })
+
+            // Map this file's party tempKeys -> unified canonical tempKey
+            val localKeyToCanonical = mutableMapOf<String, String>()
+            for (party in sub.parties) {
+                val cleanPhone = party.phone.filter { it.isDigit() }.takeLast(10)
+                val canonicalKey = if (cleanPhone.length == 10) {
+                    "batch_${party.type.name.lowercase(Locale.US)}_$cleanPhone"
+                } else {
+                    "batch_${party.type.name.lowercase(Locale.US)}_${party.name.trim().lowercase(Locale.US)}"
+                }
+                localKeyToCanonical[party.tempKey] = canonicalKey
+                val existing = canonicalParties[canonicalKey]
+                if (existing == null) {
+                    canonicalParties[canonicalKey] = party.copy(
+                        tempKey = canonicalKey,
+                        isDuplicateOfExistingId = null,
+                        duplicateReason = null
+                    )
+                } else {
+                    canonicalParties[canonicalKey] = existing.copy(
+                        phone = existing.phone.ifBlank { party.phone },
+                        address = existing.address.ifBlank { party.address },
+                        openingBalancePaise = if (existing.openingBalancePaise != 0L) existing.openingBalancePaise else party.openingBalancePaise,
+                        extraFields = existing.extraFields + party.extraFields
+                    )
+                }
+            }
+
+            for (txn in sub.transactions) {
+                val canonicalKey = localKeyToCanonical[txn.partyTempKey] ?: txn.partyTempKey
+                val canonicalParty = canonicalParties[canonicalKey]
+                val dedupeSig = "$canonicalKey|${txn.type.name}|${txn.amountPaise}|${txn.timestamp / 60_000L}|${txn.description.trim().lowercase(Locale.US)}"
+                if (seenCrossFileTxns.add(dedupeSig)) {
+                    allMergedTransactions.add(
+                        txn.copy(
+                            partyTempKey = canonicalKey,
+                            partyDisplayName = canonicalParty?.name ?: txn.partyDisplayName,
+                            isDuplicateOfExistingId = null,
+                            duplicateReason = null
+                        )
+                    )
+                } else {
+                    crossFileSkipped++
+                }
+            }
+        }
+
+        if (crossFileSkipped > 0) {
+            mergedWarnings.add("Merged $crossFileSkipped overlapping duplicate transaction(s) found across the selected files.")
+        }
+        if (blockingDetails.isNotEmpty() && canonicalParties.isEmpty() && allMergedTransactions.isEmpty()) {
+            return BackupInspectionReport(
+                fileName = batchTitle,
+                fileSizeBytes = totalSize,
+                detectedFormat = DetectedBackupFormat.MULTI_FILE_BATCH,
+                detectedCategories = emptyList(),
+                parties = emptyList(),
+                transactions = emptyList(),
+                warnings = blockingDetails,
+                unsupportedFields = mergedUnsupported.toList(),
+                requiresPassphrase = requiresAnyPassphrase,
+                blockingErrorTitle = if (requiresAnyPassphrase) "Password Required for One or More Files" else "Could Not Extract Records From Selected Files",
+                blockingErrorExplanation = blockingDetails.joinToString("\n"),
+                remediationSteps = remediation.toList()
+            )
+        }
+        if (blockingDetails.isNotEmpty()) {
+            mergedWarnings.addAll(blockingDetails)
+        }
+
+        return attachDuplicateAnalysis(
+            fileName = batchTitle,
+            fileSizeBytes = totalSize,
+            format = DetectedBackupFormat.MULTI_FILE_BATCH,
+            categories = mergedCategories.toList(),
+            rawParties = canonicalParties.values.toList(),
+            rawTransactions = allMergedTransactions.sortedBy { it.timestamp },
+            warnings = mergedWarnings,
+            unsupportedFields = mergedUnsupported.toList()
+        )
+    }
+
     suspend fun inspectFile(
         file: File,
         displayName: String,
@@ -160,6 +314,40 @@ class OkCreditImportEngine(
         file.inputStream().use { it.read(header) }
 
         val lowerName = displayName.lowercase(Locale.US)
+
+        // 0. PDF magic header: "%PDF-" (OKCredit PDF backups / statements)
+        val pdfMagic = "%PDF-".toByteArray(Charsets.US_ASCII)
+        if ((header.size >= pdfMagic.size && header.sliceArray(0 until pdfMagic.size).contentEquals(pdfMagic)) ||
+            lowerName.endsWith(".pdf")
+        ) {
+            val pdfResult = OkCreditPdfParser.parsePdf(file, displayName, passphrase)
+            if (pdfResult.blockingErrorTitle != null) {
+                return BackupInspectionReport(
+                    fileName = displayName,
+                    fileSizeBytes = size,
+                    detectedFormat = DetectedBackupFormat.OKCREDIT_OR_LEDGER_PDF,
+                    detectedCategories = pdfResult.categories,
+                    parties = emptyList(),
+                    transactions = emptyList(),
+                    warnings = pdfResult.warnings,
+                    unsupportedFields = pdfResult.unsupportedFields,
+                    requiresPassphrase = pdfResult.requiresPassphrase,
+                    blockingErrorTitle = pdfResult.blockingErrorTitle,
+                    blockingErrorExplanation = pdfResult.blockingErrorExplanation,
+                    remediationSteps = pdfResult.remediationSteps
+                )
+            }
+            return attachDuplicateAnalysis(
+                fileName = displayName,
+                fileSizeBytes = size,
+                format = DetectedBackupFormat.OKCREDIT_OR_LEDGER_PDF,
+                categories = pdfResult.categories,
+                rawParties = pdfResult.parties,
+                rawTransactions = pdfResult.transactions,
+                warnings = pdfResult.warnings,
+                unsupportedFields = pdfResult.unsupportedFields
+            )
+        }
 
         // 1. SQLite magic header: "SQLite format 3\0"
         val sqliteMagic = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)

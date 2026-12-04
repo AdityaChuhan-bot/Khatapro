@@ -7,6 +7,7 @@ import com.example.data.local.KhataProDatabase
 import com.example.data.local.SettingsDataStore
 import com.example.data.pdf.PdfReportGenerator
 import com.example.data.repository.LedgerRepository
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,6 +27,7 @@ class KhataProApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching { PDFBoxResourceLoader.init(applicationContext) }
         scheduleAutoBackupCheck()
     }
 

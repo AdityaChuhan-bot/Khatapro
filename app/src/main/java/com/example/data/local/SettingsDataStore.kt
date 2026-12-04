@@ -23,6 +23,7 @@ data class AppSettings(
     val businessAddress: String = "",
     val businessGstin: String = "",
     val merchantUpiId: String = "",
+    val customQrImagePath: String = "",
     val language: AppLanguage = AppLanguage.ENGLISH,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val pinHash: String = "",
@@ -49,6 +50,7 @@ class SettingsDataStore(private val context: Context) {
         val BUSINESS_ADDRESS = stringPreferencesKey("business_address")
         val BUSINESS_GSTIN = stringPreferencesKey("business_gstin")
         val MERCHANT_UPI_ID = stringPreferencesKey("merchant_upi_id")
+        val CUSTOM_QR_IMAGE_PATH = stringPreferencesKey("custom_qr_image_path")
         val LANGUAGE = stringPreferencesKey("language")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val PIN_HASH = stringPreferencesKey("pin_hash")
@@ -68,6 +70,7 @@ class SettingsDataStore(private val context: Context) {
             businessAddress = prefs[Keys.BUSINESS_ADDRESS] ?: "",
             businessGstin = prefs[Keys.BUSINESS_GSTIN] ?: "",
             merchantUpiId = prefs[Keys.MERCHANT_UPI_ID] ?: "",
+            customQrImagePath = prefs[Keys.CUSTOM_QR_IMAGE_PATH] ?: "",
             language = prefs[Keys.LANGUAGE]?.let {
                 runCatching { AppLanguage.valueOf(it) }.getOrNull()
             } ?: AppLanguage.ENGLISH,
@@ -104,6 +107,27 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun updateMerchantUpiId(upiId: String) {
         context.khataProDataStore.edit { it[Keys.MERCHANT_UPI_ID] = upiId.trim() }
+    }
+
+    suspend fun updateCustomQrAndUpi(
+        qrImagePath: String,
+        detectedUpiId: String? = null,
+        detectedMerchantName: String? = null
+    ) {
+        context.khataProDataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_QR_IMAGE_PATH] = qrImagePath
+            if (!detectedUpiId.isNullOrBlank()) {
+                prefs[Keys.MERCHANT_UPI_ID] = detectedUpiId.trim()
+            }
+            val currentName = prefs[Keys.BUSINESS_NAME] ?: "My Business"
+            if (!detectedMerchantName.isNullOrBlank() && (currentName.isBlank() || currentName == "My Business")) {
+                prefs[Keys.BUSINESS_NAME] = detectedMerchantName.trim()
+            }
+        }
+    }
+
+    suspend fun clearCustomQrImage() {
+        context.khataProDataStore.edit { it.remove(Keys.CUSTOM_QR_IMAGE_PATH) }
     }
 
     suspend fun updateLanguage(language: AppLanguage) {

@@ -29,7 +29,9 @@ import com.example.data.repository.InvoiceWithItems
 import com.example.data.repository.LedgerEntryWithRunningBalance
 import com.example.data.repository.SaveTransactionResult
 import com.example.ui.i18n.AppLanguage
+import com.example.util.AttachmentStorage
 import com.example.util.CryptoUtils
+import com.example.util.UpiAndQrUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -52,6 +54,7 @@ data class UndoableDeleteEvent(
 data class ImportWizardUiState(
     val isInspecting: Boolean = false,
     val isImporting: Boolean = false,
+    val selectedFiles: List<Pair<Uri, String>> = emptyList(),
     val selectedUri: Uri? = null,
     val selectedFileName: String = "",
     val inspectionReport: BackupInspectionReport? = null,
@@ -293,20 +296,53 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun inspectBackupUri(uri: Uri, displayName: String, passphrase: String? = null) {
+        inspectBackupUris(listOf(uri to displayName), append = false, passphrase = passphrase)
+    }
+
+    fun inspectBackupUris(
+        files: List<Pair<Uri, String>>,
+        append: Boolean = false,
+        passphrase: String? = null
+    ) {
+        val mergedSelection = if (append) {
+            val existing = _importState.value.selectedFiles
+            val existingUris = existing.map { it.first }.toSet()
+            existing + files.filter { it.first !in existingUris }
+        } else {
+            files.distinctBy { it.first }
+        }
+        if (mergedSelection.isEmpty()) return
+
+        val label = if (mergedSelection.size == 1) {
+            mergedSelection.first().second
+        } else {
+            "${mergedSelection.size} files selected"
+        }
+
         viewModelScope.launch {
             _importState.value = _importState.value.copy(
                 isInspecting = true,
-                selectedUri = uri,
-                selectedFileName = displayName,
+                selectedFiles = mergedSelection,
+                selectedUri = mergedSelection.first().first,
+                selectedFileName = label,
                 executionSummary = null
             )
             val report = withContext(Dispatchers.IO) {
-                importEngine.inspectUri(uri, displayName, passphrase)
+                importEngine.inspectUris(mergedSelection, passphrase)
             }
             _importState.value = _importState.value.copy(
                 isInspecting = false,
                 inspectionReport = report
             )
+        }
+    }
+
+    fun removeSelectedImportFile(uri: Uri) {
+        val remaining = _importState.value.selectedFiles.filterNot { it.first == uri }
+        if (remaining.isEmpty()) {
+            resetImportWizard()
+        } else {
+            inspectBackupUris(remaining, append = false, passphrase = null)
         }
     }
 
@@ -453,6 +489,47 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             settingsStore.updateBusinessProfile(businessName, ownerName, phone, address, gstin, merchantUpiId)
             emitMessage("Business profile saved")
+        }
+    }
+
+    fun uploadCustomBusinessQr(
+        uri: Uri,
+        onResult: (savedPath: String?, detectedUpiId: String?, detectedName: String?) -> Unit = { _, _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val (savedPath, decoded) = withContext(Dispatchers.IO) {
+                val path = AttachmentStorage.copyUriToInternalStorage(app, uri, "merchant_qr")
+                val qrInfo = UpiAndQrUtils.decodeUpiQrFromUri(app, uri)
+                path to qrInfo
+            }
+            if (savedPath == null) {
+                emitMessage("Could not save selected QR image")
+                onResult(null, null, null)
+                return@launch
+            }
+            settingsStore.updateCustomQrAndUpi(
+                qrImagePath = savedPath,
+                detectedUpiId = decoded?.upiId,
+                detectedMerchantName = decoded?.merchantName
+            )
+            val msg = if (!decoded?.upiId.isNullOrBlank()) {
+                "Business QR saved & UPI ID detected: ${decoded?.upiId}"
+            } else {
+                "Business QR saved. No UPI ID found inside QR — you can enter it manually below."
+            }
+            emitMessage(msg)
+            onResult(savedPath, decoded?.upiId, decoded?.merchantName)
+        }
+    }
+
+    fun removeCustomBusinessQr() {
+        viewModelScope.launch {
+            val oldPath = settings.value.customQrImagePath
+            settingsStore.clearCustomQrImage()
+            if (oldPath.isNotBlank()) {
+                withContext(Dispatchers.IO) { runCatching { File(oldPath).delete() } }
+            }
+            emitMessage("Custom business QR removed")
         }
     }
 

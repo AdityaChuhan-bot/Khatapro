@@ -24,12 +24,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -83,7 +86,8 @@ import com.example.util.MoneyUtils
 @Composable
 fun ImportWizardScreen(
     state: ImportWizardUiState,
-    onInspectUri: (Uri, String, String?) -> Unit,
+    onInspectUris: (List<Pair<Uri, String>>, Boolean, String?) -> Unit,
+    onRemoveFile: (Uri) -> Unit,
     onUpdateDuplicatePolicy: (DuplicatePolicy) -> Unit,
     onConfirmImport: () -> Unit,
     onReset: () -> Unit,
@@ -95,15 +99,17 @@ fun ImportWizardScreen(
     var showConfirmDialog by remember { mutableStateOf(false) }
     var passphraseInput by remember { mutableStateOf("") }
     var previewTab by remember { mutableIntStateOf(0) }
+    var appendNextPick by remember { mutableStateOf(false) }
 
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            val name = queryDisplayName(context, uri)
+    val multiFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            val named = uris.map { uri -> uri to queryDisplayName(context, uri) }
             passphraseInput = ""
-            onInspectUri(uri, name, null)
+            onInspectUris(named, appendNextPick, null)
         }
+        appendNextPick = false
     }
 
     Scaffold(
@@ -154,31 +160,100 @@ fun ImportWizardScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Migrate From OKCredit or Backups",
+                                "Migrate From OKCredit PDFs or Backups",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                             Text(
-                                "Inspects ZIP, JSON, CSV, unencrypted SQLite (.db), and KhataPro backups offline. Never overwrites records without your confirmation.",
+                                "Select one or multiple PDFs at once (e.g., 2+ OKCredit PDFs), plus ZIP, JSON, CSV, or SQLite. Automatically merges customers across PDFs offline.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
                             )
                         }
                     }
                     Spacer(Modifier.height(14.dp))
-                    Button(
-                        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
-                        enabled = !state.isInspecting && !state.isImporting,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("select_backup_file_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                appendNextPick = false
+                                multiFilePickerLauncher.launch(
+                                    arrayOf("application/pdf", "application/zip", "application/json", "text/*", "*/*")
+                                )
+                            },
+                            enabled = !state.isInspecting && !state.isImporting,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("select_backup_file_button")
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (state.selectedFiles.isEmpty()) "Select PDFs / Backups"
+                                else "Replace Files"
+                            )
+                        }
+                        if (state.selectedFiles.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    appendNextPick = true
+                                    multiFilePickerLauncher.launch(
+                                        arrayOf("application/pdf", "*/*")
+                                    )
+                                },
+                                enabled = !state.isInspecting && !state.isImporting,
+                                modifier = Modifier.testTag("add_more_pdfs_button")
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add PDF", color = MaterialTheme.colorScheme.onPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Show all selected PDF / backup files with quick remove
+            if (state.selectedFiles.isNotEmpty() && state.executionSummary == null) {
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            if (state.selectedFileName.isBlank()) "Step 1: Select Backup File"
-                            else "Choose Different File"
+                            "Selected Files (${state.selectedFiles.size})",
+                            style = MaterialTheme.typography.titleSmall
                         )
+                        Spacer(Modifier.height(6.dp))
+                        state.selectedFiles.forEach { (uri, name) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    if (name.lowercase().endsWith(".pdf")) Icons.Outlined.PictureAsPdf else Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onRemoveFile(uri) },
+                                    enabled = !state.isInspecting && !state.isImporting,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Remove $name", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -229,20 +304,20 @@ fun ImportWizardScreen(
                     InspectionOverviewCard(report = report)
                 }
 
-                // Passphrase unlock card if encrypted KhataPro backup
-                if (report.requiresPassphrase && state.selectedUri != null) {
+                // Passphrase unlock card if encrypted PDF or KhataPro backup
+                if (report.requiresPassphrase && state.selectedFiles.isNotEmpty()) {
                     item {
                         GlassCard(modifier = Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Outlined.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Passphrase Required", style = MaterialTheme.typography.titleSmall)
+                                Text("Password / Passphrase Required", style = MaterialTheme.typography.titleSmall)
                             }
                             Spacer(Modifier.height(8.dp))
                             OutlinedTextField(
                                 value = passphraseInput,
                                 onValueChange = { passphraseInput = it },
-                                label = { Text("Backup Passphrase") },
+                                label = { Text("PDF Password or Backup Passphrase") },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier
@@ -252,7 +327,7 @@ fun ImportWizardScreen(
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = {
-                                    onInspectUri(state.selectedUri, state.selectedFileName, passphraseInput)
+                                    onInspectUris(state.selectedFiles, false, passphraseInput)
                                 },
                                 enabled = passphraseInput.isNotBlank() && !state.isInspecting,
                                 modifier = Modifier
@@ -547,12 +622,12 @@ fun ImportWizardScreen(
                         Text("Supported Formats & Safety Guarantees", style = MaterialTheme.typography.titleSmall)
                         Spacer(Modifier.height(8.dp))
                         val bullets = listOf(
+                            "OKCredit PDF backups & statements — pick 2 or more PDFs at once (or tap Add PDF) to merge into one unified ledger database",
                             "CSV statements & OKCredit/ledger spreadsheets (customer, phone, credit/debit, dates, notes)",
                             "JSON ledger exports & KhataPro backup files (plain or AES-256-GCM encrypted)",
-                            "ZIP archives containing CSV, JSON, or SQLite files (with Zip-Slip safety checks)",
+                            "ZIP archives containing PDF, CSV, JSON, or SQLite files (with Zip-Slip safety checks)",
                             "Unencrypted SQLite (.db / .sqlite) ledger databases",
-                            "Zero silent data loss: unrecognized columns are shown and preserved in notes",
-                            "Atomic import with automatic rollback & post-import balance verification"
+                            "Atomic import with automatic rollback, duplicate merging, & post-import balance verification"
                         )
                         bullets.forEach { b ->
                             Row(modifier = Modifier.padding(vertical = 4.dp)) {

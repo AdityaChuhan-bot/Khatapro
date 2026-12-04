@@ -3,16 +3,33 @@ package com.example.util
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
 import com.google.zxing.EncodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
+import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
+import java.net.URLDecoder
+import java.util.Locale
+
+data class DecodedUpiQr(
+    val rawPayload: String,
+    val upiId: String?,
+    val merchantName: String?
+)
 
 /**
- * UPI deep-link generation, QR bitmap rendering, and native UPI intent launching.
+ * UPI deep-link generation, QR bitmap rendering, custom QR decoding, and native UPI intent launching.
  */
 object UpiAndQrUtils {
+
+    private val vpaExtractRegex = Regex("""[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z0-9]{2,32}""")
 
     /**
      * Validates a UPI ID (VPA) format such as merchant@okaxis or shop.name@ybl.
@@ -21,6 +38,127 @@ object UpiAndQrUtils {
         val trimmed = upiId.trim()
         if (trimmed.isEmpty() || trimmed.length > 100) return false
         return Regex("^[a-zA-Z0-9.\\-_]{2,64}@[a-zA-Z0-9]{2,32}$").matches(trimmed)
+    }
+
+    /**
+     * Parses a decoded QR text payload (e.g., upi://pay?pa=shop@okaxis&pn=Sharma%20Store&cu=INR)
+     * and extracts the merchant UPI ID (pa) and merchant name (pn).
+     */
+    fun parseUpiPayload(rawPayload: String): DecodedUpiQr {
+        val trimmed = rawPayload.trim()
+        var extractedUpi: String? = null
+        var extractedName: String? = null
+
+        val queryStart = trimmed.indexOf('?')
+        if (queryStart != -1 && queryStart + 1 < trimmed.length) {
+            val query = trimmed.substring(queryStart + 1)
+            for (pair in query.split('&')) {
+                val eq = pair.indexOf('=')
+                if (eq <= 0) continue
+                val key = pair.substring(0, eq).trim().lowercase(Locale.US)
+                val rawVal = pair.substring(eq + 1)
+                val decodedVal = runCatching { URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal).trim()
+                when (key) {
+                    "pa" -> if (isValidUpiId(decodedVal)) extractedUpi = decodedVal
+                    "pn" -> if (decodedVal.isNotBlank()) extractedName = decodedVal
+                }
+            }
+        }
+
+        // Fallback: extract VPA via regex if QR embeds UPI ID directly or inside a non-standard wrapper
+        if (extractedUpi == null) {
+            val candidate = vpaExtractRegex.find(trimmed)?.value
+            if (candidate != null && isValidUpiId(candidate)) {
+                extractedUpi = candidate
+            }
+        }
+
+        return DecodedUpiQr(
+            rawPayload = trimmed,
+            upiId = extractedUpi,
+            merchantName = extractedName
+        )
+    }
+
+    /**
+     * Decodes a UPI QR code from an Android content Uri (e.g., Photo Picker image),
+     * safely downsampling large photos to avoid out-of-memory errors.
+     */
+    fun decodeUpiQrFromUri(context: Context, uri: Uri): DecodedUpiQr? {
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, boundsOpts)
+            }
+            val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+            var sampleSize = 1
+            while (maxDim > 0 && (maxDim / sampleSize) > 1400) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bitmap = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            } ?: return null
+            try {
+                decodeUpiQrFromBitmap(bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Decodes a QR code from a Bitmap using ZXing with multiple binarizers and center-crop fallbacks
+     * to reliably handle Indian payment standee screenshots (Paytm, PhonePe, Google Pay, BharatPe, BHIM).
+     */
+    fun decodeUpiQrFromBitmap(bitmap: Bitmap): DecodedUpiQr? {
+        val candidates = buildList {
+            add(bitmap)
+            // Center 75% crop (helps when standee posters have heavy headers/footers)
+            if (bitmap.width >= 200 && bitmap.height >= 200) {
+                val cw = (bitmap.width * 0.78f).toInt()
+                val ch = (bitmap.height * 0.78f).toInt()
+                val cx = (bitmap.width - cw) / 2
+                val cy = (bitmap.height - ch) / 2
+                runCatching { Bitmap.createBitmap(bitmap, cx, cy, cw, ch) }.getOrNull()?.let { add(it) }
+            }
+        }
+
+        val hints = mapOf(
+            DecodeHintType.TRY_HARDER to true,
+            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+            DecodeHintType.CHARACTER_SET to "UTF-8"
+        )
+        val reader = MultiFormatReader().apply { setHints(hints) }
+
+        try {
+            for (bmp in candidates) {
+                val width = bmp.width
+                val height = bmp.height
+                val pixels = IntArray(width * height)
+                bmp.getPixels(pixels, 0, width, 0, 0, width, height)
+                val source = RGBLuminanceSource(width, height, pixels)
+
+                val binarizers = listOf(HybridBinarizer(source), GlobalHistogramBinarizer(source))
+                for (binarizer in binarizers) {
+                    val decoded = runCatching {
+                        reader.reset()
+                        reader.decode(BinaryBitmap(binarizer), hints)
+                    }.getOrNull()
+                    if (decoded != null && !decoded.text.isNullOrBlank()) {
+                        return parseUpiPayload(decoded.text)
+                    }
+                }
+            }
+        } finally {
+            candidates.drop(1).forEach { it.recycle() }
+        }
+        return null
     }
 
     /**

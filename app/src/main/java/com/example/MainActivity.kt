@@ -363,7 +363,8 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                         composable(ROUTE_IMPORT_WIZARD) {
                             ImportWizardScreen(
                                 state = importState,
-                                onInspectUri = viewModel::inspectBackupUri,
+                                onInspectUris = viewModel::inspectBackupUris,
+                                onRemoveFile = viewModel::removeSelectedImportFile,
                                 onUpdateDuplicatePolicy = viewModel::updateImportDuplicatePolicy,
                                 onConfirmImport = viewModel::confirmAndExecuteImport,
                                 onReset = viewModel::resetImportWizard,

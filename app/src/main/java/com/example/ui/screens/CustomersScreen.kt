@@ -4,6 +4,7 @@ import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -82,13 +83,15 @@ fun CustomersScreen(
     archivedParties: List<PartyWithSummary>,
     onOpenParty: (Long) -> Unit,
     onSaveParty: (PartyEntity) -> Unit,
+    fixedPartyType: PartyType? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalKhataStrings.current
     val khataColors = LocalKhataColors.current
 
     val context = LocalContext.current
-    var selectedType by remember { mutableStateOf(PartyType.CUSTOMER) }
+    var internalSelectedType by remember(fixedPartyType) { mutableStateOf(fixedPartyType ?: PartyType.CUSTOMER) }
+    val selectedType = fixedPartyType ?: internalSelectedType
     var showArchived by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var sortOrder by remember { mutableStateOf(PartySortOrder.RECENT) }
@@ -138,7 +141,7 @@ fun CustomersScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .testTag("customers_screen")
+            .testTag(if (selectedType == PartyType.SUPPLIER) "suppliers_screen" else "customers_screen")
             .padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(12.dp))
@@ -147,10 +150,17 @@ fun CustomersScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (selectedType == PartyType.CUSTOMER) strings.customers else strings.suppliers,
-                style = MaterialTheme.typography.headlineSmall
-            )
+            Column {
+                Text(
+                    text = if (selectedType == PartyType.CUSTOMER) strings.customers else strings.suppliers,
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Text(
+                    text = "${filteredList.size} ${if (showArchived) "archived" else "active"} account${if (filteredList.size == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -183,25 +193,25 @@ fun CustomersScreen(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-
-        // Customers / Suppliers Segmented Toggle
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            SegmentedButton(
-                selected = selectedType == PartyType.CUSTOMER,
-                onClick = { selectedType = PartyType.CUSTOMER },
-                shape = SegmentedButtonDefaults.itemShape(0, 2),
-                modifier = Modifier.testTag("tab_customers")
-            ) {
-                Text("${strings.customers} (${sourceList.count { it.party.type == PartyType.CUSTOMER.name }})")
-            }
-            SegmentedButton(
-                selected = selectedType == PartyType.SUPPLIER,
-                onClick = { selectedType = PartyType.SUPPLIER },
-                shape = SegmentedButtonDefaults.itemShape(1, 2),
-                modifier = Modifier.testTag("tab_suppliers")
-            ) {
-                Text("${strings.suppliers} (${sourceList.count { it.party.type == PartyType.SUPPLIER.name }})")
+        if (fixedPartyType == null) {
+            Spacer(Modifier.height(12.dp))
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = selectedType == PartyType.CUSTOMER,
+                    onClick = { internalSelectedType = PartyType.CUSTOMER },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    modifier = Modifier.testTag("tab_customers")
+                ) {
+                    Text("${strings.customers} (${sourceList.count { it.party.type == PartyType.CUSTOMER.name }})")
+                }
+                SegmentedButton(
+                    selected = selectedType == PartyType.SUPPLIER,
+                    onClick = { internalSelectedType = PartyType.SUPPLIER },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    modifier = Modifier.testTag("tab_suppliers")
+                ) {
+                    Text("${strings.suppliers} (${sourceList.count { it.party.type == PartyType.SUPPLIER.name }})")
+                }
             }
         }
 
@@ -251,7 +261,9 @@ fun CustomersScreen(
 
         // Sort & Archive Filter Chips
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -300,6 +312,7 @@ fun CustomersScreen(
                     GlassCard(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateItem()
                             .testTag("party_row_${item.party.id}"),
                         cornerRadius = 16.dp,
                         onClick = { onOpenParty(item.party.id) }

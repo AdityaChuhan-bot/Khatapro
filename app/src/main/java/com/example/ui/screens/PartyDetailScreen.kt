@@ -1,5 +1,17 @@
 package com.example.ui.screens
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -28,6 +40,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -42,6 +55,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +64,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -86,6 +102,7 @@ import com.example.ui.viewmodel.KhataProViewModel
 import com.example.util.CardImageGenerator
 import com.example.util.CommunicationUtils
 import com.example.util.DateUtils
+import com.example.util.DirectSmsResult
 import com.example.util.MoneyUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -113,13 +130,33 @@ fun PartyDetailScreen(
     val scope = rememberCoroutineScope()
     var menuExpanded by remember { mutableStateOf(false) }
     var showEditPartyDialog by remember { mutableStateOf(false) }
+    var showSettleConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showReminderPreview by remember { mutableStateOf(false) }
     var showDueDateDialog by remember { mutableStateOf(false) }
     var reminderChannel by remember { mutableStateOf("SMS") }
     var reminderDraft by remember { mutableStateOf("") }
+    var pendingSmsAction by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingSmsAction
+        pendingSmsAction = null
+        action?.invoke(granted)
+    }
+
+    fun runWithSmsPermission(action: (Boolean) -> Unit) {
+        if (CommunicationUtils.hasSendSmsPermission(context)) {
+            action(true)
+        } else {
+            pendingSmsAction = action
+            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+        }
+    }
 
     val party = summary?.party
+    val currentNetBalance = summary?.netBalancePaise ?: 0L
 
     Scaffold(
         topBar = {
@@ -175,10 +212,43 @@ fun PartyDetailScreen(
                             }
                         }
                         Box {
-                            IconButton(onClick = { menuExpanded = true }) {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier.testTag("party_more_options_button")
+                            ) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "Account options")
                             }
                             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (currentNetBalance == 0L) "Account Settled (₹0)" else "Mark Account Settled (₹0)",
+                                            color = if (currentNetBalance == 0L) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                khataColors.receivable
+                                            }
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.CheckCircle,
+                                            contentDescription = null,
+                                            tint = if (currentNetBalance == 0L) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                khataColors.receivable
+                                            }
+                                        )
+                                    },
+                                    enabled = currentNetBalance != 0L,
+                                    onClick = {
+                                        menuExpanded = false
+                                        showSettleConfirm = true
+                                    },
+                                    modifier = Modifier.testTag("menu_settle_account")
+                                )
+                                HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Edit Profile / Opening Balance") },
                                     onClick = { menuExpanded = false; showEditPartyDialog = true }
@@ -279,22 +349,80 @@ fun PartyDetailScreen(
         ) {
             // Net Balance Hero Card
             item {
-                HeroGlassCard {
-                    Text(
-                        text = when {
-                            netBalance > 0L -> strings.youWillGet
-                            netBalance < 0L -> strings.youWillGive
-                            else -> strings.settled
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White.copy(alpha = 0.8f)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = MoneyUtils.formatRupees(abs(netBalance)),
-                        style = KhataNumericTypography.heroAmount,
-                        color = Color.White
-                    )
+                HeroGlassCard(
+                    modifier = Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    netBalance > 0L -> strings.youWillGet
+                                    netBalance < 0L -> strings.youWillGive
+                                    else -> "Account Settled"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White.copy(alpha = 0.8f)
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            AnimatedContent(
+                                targetState = netBalance,
+                                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
+                                label = "netBalanceAnim"
+                            ) { bal ->
+                                Text(
+                                    text = MoneyUtils.formatRupees(abs(bal)),
+                                    style = KhataNumericTypography.heroAmount,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        if (netBalance != 0L) {
+                            Surface(
+                                onClick = { showSettleConfirm = true },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.White.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                modifier = Modifier.testTag("hero_settle_account_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = "Mark Account Settled",
+                                        tint = Color(0xFF6EE7B7),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Settle ₹0",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        } else {
+                            StatusPill(
+                                text = "Settled ✓",
+                                color = Color(0xFF6EE7B7),
+                                containerColor = Color(0xFF0E3A2B)
+                            )
+                        }
+                    }
+                    if (netBalance == 0L) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "No money receivable or payable on this account",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                    }
                     Spacer(Modifier.height(14.dp))
                     Row(
                         modifier = Modifier
@@ -566,6 +694,7 @@ fun PartyDetailScreen(
                     GlassCard(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateItem()
                             .testTag("ledger_entry_${txn.id}"),
                         cornerRadius = 16.dp,
                         onClick = { onOpenTransaction(txn.id) }
@@ -670,6 +799,180 @@ fun PartyDetailScreen(
         )
     }
 
+    if (showSettleConfirm && party != null && currentNetBalance != 0L) {
+        var settlementMethod by remember { mutableStateOf(PaymentMethod.CASH) }
+        var settlementNote by remember { mutableStateOf("") }
+        var sendSettleSms by remember(settings.autoSmsOnPaymentEnabled, party.phone) {
+            mutableStateOf(settings.autoSmsOnPaymentEnabled && party.phone.isNotBlank())
+        }
+        var sendSettleWhatsApp by remember(settings.autoWhatsAppOnPaymentEnabled) {
+            mutableStateOf(settings.autoWhatsAppOnPaymentEnabled)
+        }
+        val formattedAmt = MoneyUtils.formatRupees(abs(currentNetBalance))
+        val isReceivable = currentNetBalance > 0L
+
+        fun performSettlement(allowDirectSms: Boolean) {
+            viewModel.settlePartyAccount(
+                partyId = party.id,
+                currentNetBalancePaise = currentNetBalance,
+                paymentMethod = settlementMethod,
+                note = settlementNote
+            )
+            val shouldSms = allowDirectSms && sendSettleSms && party.phone.isNotBlank()
+            val shouldWa = sendSettleWhatsApp
+            if (shouldSms || shouldWa) {
+                val template = settings.customReceiptTemplate.ifBlank {
+                    CommunicationUtils.defaultReceiptTemplate(settings.language)
+                }
+                val rendered = CommunicationUtils.renderTemplate(
+                    template = template,
+                    businessName = settings.businessName,
+                    customerName = party.name,
+                    amountPaise = abs(currentNetBalance),
+                    balancePaise = 0L,
+                    dateMillis = System.currentTimeMillis(),
+                    method = settlementMethod.displayName,
+                    note = settlementNote.ifBlank { "Account Settled (₹0)" },
+                    merchantUpiId = settings.merchantUpiId
+                )
+                if (shouldSms) {
+                    val smsRes = CommunicationUtils.sendDirectSms(context, party.phone, rendered)
+                    viewModel.recordCommunication(
+                        CommunicationLogEntity(
+                            partyId = party.id,
+                            partyName = party.name,
+                            channel = "SMS_DIRECT",
+                            messageType = "ACCOUNT_SETTLED",
+                            recipientPhone = party.phone,
+                            messagePreview = rendered,
+                            status = if (smsRes == DirectSmsResult.SENT) "SENT_DIRECT_SMS" else smsRes.name
+                        )
+                    )
+                }
+                if (shouldWa) {
+                    val waStatus = CommunicationUtils.shareViaWhatsAppOrChooser(
+                        context = context,
+                        phone = party.phone,
+                        message = rendered,
+                        title = "Share Settlement Receipt"
+                    )
+                    viewModel.recordCommunication(
+                        CommunicationLogEntity(
+                            partyId = party.id,
+                            partyName = party.name,
+                            channel = "WHATSAPP_SHARE",
+                            messageType = "ACCOUNT_SETTLED",
+                            recipientPhone = party.phone,
+                            messagePreview = rendered,
+                            status = waStatus
+                        )
+                    )
+                }
+            }
+            showSettleConfirm = false
+        }
+
+        AlertDialog(
+            onDismissRequest = { showSettleConfirm = false },
+            icon = {
+                Icon(
+                    Icons.Outlined.CheckCircle,
+                    contentDescription = null,
+                    tint = khataColors.receivable
+                )
+            },
+            title = { Text("Settle ${party.name}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isReceivable) {
+                            "This account has $formattedAmt receivable. Marking it settled will record a final payment of $formattedAmt so the balance becomes ₹0 with no money receivable or payable."
+                        } else {
+                            "This account has $formattedAmt payable. Marking it settled will record a final payment of $formattedAmt so the balance becomes ₹0 with no money receivable or payable."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text("Settlement Mode", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            PaymentMethod.CASH,
+                            PaymentMethod.UPI,
+                            PaymentMethod.BANK_TRANSFER,
+                            PaymentMethod.CHEQUE
+                        ).forEach { method ->
+                            FilterChip(
+                                selected = settlementMethod == method,
+                                onClick = { settlementMethod = method },
+                                label = { Text(method.displayName) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = settlementNote,
+                        onValueChange = { settlementNote = it },
+                        label = { Text("Settlement Note (Optional)") },
+                        placeholder = { Text("e.g. Full and final settlement / Waived") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (party.phone.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Send Direct SMS", style = MaterialTheme.typography.bodyMedium)
+                            Switch(
+                                checked = sendSettleSms,
+                                onCheckedChange = { sendSettleSms = it },
+                                modifier = Modifier.testTag("settle_direct_sms_switch")
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Send on WhatsApp too", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = sendSettleWhatsApp,
+                            onCheckedChange = { sendSettleWhatsApp = it },
+                            modifier = Modifier.testTag("settle_whatsapp_switch")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (sendSettleSms && party.phone.isNotBlank()) {
+                            runWithSmsPermission { granted -> performSettlement(allowDirectSms = granted) }
+                        } else {
+                            performSettlement(allowDirectSms = false)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = khataColors.receivable,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("confirm_settle_account_button")
+                ) {
+                    Text("Mark Settled (₹0)")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSettleConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showDeleteConfirm && party != null) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
@@ -694,19 +997,19 @@ fun PartyDetailScreen(
         AlertDialog(
             onDismissRequest = { showReminderPreview = false },
             title = {
-                Text(if (reminderChannel == "SMS") "Preview SMS Reminder" else "Preview WhatsApp Message")
+                Text(if (reminderChannel == "SMS") "Send Direct SMS Reminder" else "Preview WhatsApp Message")
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (reminderChannel == "SMS") {
                         Text(
-                            text = "Opens your device's native SMS app with this message pre-filled. Standard carrier SMS charges may apply when you tap Send.",
+                            text = "Sends this SMS directly from the app without opening the Messages app. Standard carrier SMS rates may apply.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
                         Text(
-                            text = "Opens WhatsApp or Android Sharesheet so you can review and send manually.",
+                            text = "Opens WhatsApp straight to ${party.name}'s chat with this message pre-filled.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -731,32 +1034,55 @@ fun PartyDetailScreen(
                 Button(
                     enabled = reminderDraft.isNotBlank() && (reminderChannel != "SMS" || party.phone.isNotBlank()),
                     onClick = {
-                        val status = if (reminderChannel == "SMS") {
-                            if (CommunicationUtils.openSmsComposer(context, party.phone, reminderDraft)) {
-                                "OPENED_SMS_APP"
-                            } else "FAILED"
+                        if (reminderChannel == "SMS") {
+                            runWithSmsPermission { granted ->
+                                val res = if (granted) {
+                                    CommunicationUtils.sendDirectSms(context, party.phone, reminderDraft)
+                                } else {
+                                    DirectSmsResult.PERMISSION_DENIED
+                                }
+                                viewModel.recordCommunication(
+                                    CommunicationLogEntity(
+                                        partyId = party.id,
+                                        partyName = party.name,
+                                        channel = "SMS_DIRECT",
+                                        messageType = "REMINDER",
+                                        recipientPhone = party.phone,
+                                        messagePreview = reminderDraft.take(240),
+                                        status = if (res == DirectSmsResult.SENT) "SENT_DIRECT_SMS" else res.name
+                                    )
+                                )
+                                showReminderPreview = false
+                                viewModel.emitMessage(
+                                    when (res) {
+                                        DirectSmsResult.SENT -> "SMS sent directly to ${party.name}"
+                                        DirectSmsResult.PERMISSION_DENIED -> "Allow SMS permission to send directly"
+                                        else -> "Could not send SMS (check SIM/network)"
+                                    }
+                                )
+                            }
                         } else {
-                            CommunicationUtils.shareViaWhatsAppOrChooser(context, party.phone, reminderDraft)
-                        }
-                        viewModel.recordCommunication(
-                            CommunicationLogEntity(
-                                partyId = party.id,
-                                partyName = party.name,
-                                channel = if (reminderChannel == "SMS") "SMS_INTENT" else "WHATSAPP_SHARE",
-                                messageType = "REMINDER",
-                                recipientPhone = party.phone,
-                                messagePreview = reminderDraft.take(240),
-                                status = status
+                            val status = CommunicationUtils.shareViaWhatsAppOrChooser(context, party.phone, reminderDraft)
+                            viewModel.recordCommunication(
+                                CommunicationLogEntity(
+                                    partyId = party.id,
+                                    partyName = party.name,
+                                    channel = "WHATSAPP_SHARE",
+                                    messageType = "REMINDER",
+                                    recipientPhone = party.phone,
+                                    messagePreview = reminderDraft.take(240),
+                                    status = status
+                                )
                             )
-                        )
-                        showReminderPreview = false
-                        viewModel.emitMessage(
-                            if (status == "FAILED") "No compatible messaging app found"
-                            else "Messaging app opened — tap Send to deliver"
-                        )
+                            showReminderPreview = false
+                            viewModel.emitMessage(
+                                if (status == "FAILED") "No compatible messaging app found"
+                                else "WhatsApp opened — tap Send to deliver"
+                            )
+                        }
                     }
                 ) {
-                    Text(if (reminderChannel == "SMS") "Open SMS App" else "Open WhatsApp / Share")
+                    Text(if (reminderChannel == "SMS") "Send SMS Directly" else "Open WhatsApp / Share")
                 }
             },
             dismissButton = {

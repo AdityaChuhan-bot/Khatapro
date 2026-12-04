@@ -32,6 +32,7 @@ data class AppSettings(
     val autoBackupEnabled: Boolean = true,
     val lastAutoBackupMillis: Long = 0L,
     val autoSmsOnPaymentEnabled: Boolean = true,
+    val autoWhatsAppOnPaymentEnabled: Boolean = true,
     val customReminderTemplate: String = "",
     val customReceiptTemplate: String = ""
 ) {
@@ -60,6 +61,7 @@ class SettingsDataStore(private val context: Context) {
         val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
         val LAST_AUTO_BACKUP = longPreferencesKey("last_auto_backup")
         val AUTO_SMS_ON_PAYMENT = booleanPreferencesKey("auto_sms_on_payment")
+        val AUTO_WHATSAPP_ON_PAYMENT = booleanPreferencesKey("auto_whatsapp_on_payment")
         val CUSTOM_REMINDER_TEMPLATE = stringPreferencesKey("custom_reminder_template")
         val CUSTOM_RECEIPT_TEMPLATE = stringPreferencesKey("custom_receipt_template")
     }
@@ -85,6 +87,7 @@ class SettingsDataStore(private val context: Context) {
             autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: true,
             lastAutoBackupMillis = prefs[Keys.LAST_AUTO_BACKUP] ?: 0L,
             autoSmsOnPaymentEnabled = prefs[Keys.AUTO_SMS_ON_PAYMENT] ?: true,
+            autoWhatsAppOnPaymentEnabled = prefs[Keys.AUTO_WHATSAPP_ON_PAYMENT] ?: true,
             customReminderTemplate = prefs[Keys.CUSTOM_REMINDER_TEMPLATE] ?: "",
             customReceiptTemplate = prefs[Keys.CUSTOM_RECEIPT_TEMPLATE] ?: ""
         )
@@ -166,6 +169,10 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setAutoSmsOnPaymentEnabled(enabled: Boolean) {
         context.khataProDataStore.edit { it[Keys.AUTO_SMS_ON_PAYMENT] = enabled }
+    }
+
+    suspend fun setAutoWhatsAppOnPaymentEnabled(enabled: Boolean) {
+        context.khataProDataStore.edit { it[Keys.AUTO_WHATSAPP_ON_PAYMENT] = enabled }
     }
 
     suspend fun recordAutoBackupTimestamp(millis: Long) {

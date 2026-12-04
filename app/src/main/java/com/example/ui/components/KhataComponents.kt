@@ -54,7 +54,8 @@ import com.example.util.DateUtils
 import java.io.File
 
 /**
- * Refined frosted Liquid Glass card with hairline border highlight and soft ambient depth.
+ * Clean, GPU-friendly card with hairline border highlight and smooth Material ripple feedback.
+ * Avoids heavy per-row shadow/alpha overdraw so long ledger lists scroll effortlessly.
  */
 @Composable
 fun GlassCard(
@@ -65,18 +66,35 @@ fun GlassCard(
 ) {
     val khataColors = LocalKhataColors.current
     val shape = RoundedCornerShape(cornerRadius)
-    val baseMod = modifier
-        .shadow(elevation = 2.dp, shape = shape, ambientColor = Color.Black.copy(alpha = 0.08f))
-        .clip(shape)
-        .background(khataColors.glassSurface)
-        .border(BorderStroke(1.dp, khataColors.glassBorder), shape)
-        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-
-    Column(modifier = baseMod.padding(16.dp), content = content)
+    val border = BorderStroke(1.dp, khataColors.glassBorder)
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = shape,
+            color = khataColors.glassSurface,
+            border = border,
+            tonalElevation = 0.dp,
+            shadowElevation = if (khataColors.isDark) 0.dp else 1.dp
+        ) {
+            Column(modifier = Modifier.padding(16.dp), content = content)
+        }
+    } else {
+        Surface(
+            modifier = modifier,
+            shape = shape,
+            color = khataColors.glassSurface,
+            border = border,
+            tonalElevation = 0.dp,
+            shadowElevation = if (khataColors.isDark) 0.dp else 1.dp
+        ) {
+            Column(modifier = Modifier.padding(16.dp), content = content)
+        }
+    }
 }
 
 /**
- * Deep Emerald Gradient Hero Glass Card for Net Business Summary.
+ * Layered Gradient Hero Card for Net Business Summary and Account Balance.
  */
 @Composable
 fun HeroGlassCard(
@@ -85,20 +103,25 @@ fun HeroGlassCard(
 ) {
     val khataColors = LocalKhataColors.current
     val shape = RoundedCornerShape(24.dp)
+    val borderColor = if (khataColors.isDark) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+    } else {
+        Color.White.copy(alpha = 0.16f)
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .shadow(elevation = 8.dp, shape = shape, spotColor = khataColors.heroStart.copy(alpha = 0.25f))
+            .then(
+                if (khataColors.isDark) Modifier
+                else Modifier.shadow(elevation = 6.dp, shape = shape, spotColor = khataColors.heroStart.copy(alpha = 0.22f))
+            )
             .clip(shape)
             .background(
                 Brush.linearGradient(
                     colors = listOf(khataColors.heroStart, khataColors.heroEnd)
                 )
             )
-            .border(
-                BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                shape
-            )
+            .border(BorderStroke(1.dp, borderColor), shape)
             .padding(20.dp)
     ) {
         Column(content = content)

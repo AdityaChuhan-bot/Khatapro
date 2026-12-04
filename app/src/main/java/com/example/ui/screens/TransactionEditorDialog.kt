@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -79,6 +81,7 @@ import com.example.util.AttachmentStorage
 import com.example.util.CalculatorUtils
 import com.example.util.CommunicationUtils
 import com.example.util.DateUtils
+import com.example.util.DirectSmsResult
 import com.example.util.MoneyUtils
 import java.io.File
 
@@ -124,6 +127,10 @@ fun TransactionEditorDialog(
     var sendInstantSms by remember(editingTransactionId, settings.autoSmsOnPaymentEnabled) {
         mutableStateOf(editingTransactionId == null && settings.autoSmsOnPaymentEnabled)
     }
+    var sendInstantWhatsApp by remember(editingTransactionId, settings.autoWhatsAppOnPaymentEnabled) {
+        mutableStateOf(editingTransactionId == null && settings.autoWhatsAppOnPaymentEnabled)
+    }
+    var pendingSaveAfterSmsPermission by remember { mutableStateOf<Boolean?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var duplicateWarning by remember { mutableStateOf<String?>(null) }
     var showAuditLogs by remember { mutableStateOf(false) }
@@ -172,7 +179,7 @@ fun TransactionEditorDialog(
         }
     }
 
-    fun submit(allowDuplicateOverride: Boolean) {
+    fun executeSave(allowDuplicateOverride: Boolean, attemptDirectSms: Boolean) {
         val partyId = selectedPartyId
         if (partyId == null) {
             errorMsg = "Please select a customer or supplier first."
@@ -218,7 +225,11 @@ fun TransactionEditorDialog(
                     duplicateWarning = null
                     val partySummary = selectedPartySummary
                     val party = partySummary?.party
-                    if (sendInstantSms && party != null && party.phone.isNotBlank()) {
+                    val hasPhone = party != null && party.phone.isNotBlank()
+                    val shouldSms = attemptDirectSms && sendInstantSms && hasPhone
+                    val shouldWhatsApp = sendInstantWhatsApp && party != null
+
+                    if ((shouldSms || shouldWhatsApp) && party != null) {
                         val oldDelta = existingTxn?.let { prev ->
                             if (prev.partyId == party.id) {
                                 if (prev.type == TransactionType.YOU_GAVE.name) prev.amountPaise else -prev.amountPaise
@@ -234,7 +245,7 @@ fun TransactionEditorDialog(
                         } else {
                             CommunicationUtils.defaultCreditConfirmationTemplate(settings.language)
                         }
-                        val smsMessage = CommunicationUtils.renderTemplate(
+                        val renderedMessage = CommunicationUtils.renderTemplate(
                             template = template,
                             businessName = settings.businessName,
                             customerName = party.name,
@@ -245,18 +256,68 @@ fun TransactionEditorDialog(
                             note = note.ifBlank { description },
                             merchantUpiId = settings.merchantUpiId
                         )
-                        val opened = CommunicationUtils.openSmsComposer(context, party.phone, smsMessage)
-                        viewModel.recordCommunication(
-                            CommunicationLogEntity(
-                                partyId = party.id,
-                                partyName = party.name,
-                                channel = "SMS_INTENT",
-                                messageType = if (txnType == TransactionType.YOU_GOT) "PAYMENT_RECEIPT" else "CREDIT_CONFIRMATION",
-                                recipientPhone = party.phone,
-                                messagePreview = smsMessage,
-                                status = if (opened) "OPENED_SMS_APP" else "FAILED_NO_SMS_APP"
+                        val msgType = if (txnType == TransactionType.YOU_GOT) "PAYMENT_RECEIPT" else "CREDIT_CONFIRMATION"
+
+                        var smsResult: DirectSmsResult? = null
+                        if (shouldSms) {
+                            smsResult = CommunicationUtils.sendDirectSms(context, party.phone, renderedMessage)
+                            viewModel.recordCommunication(
+                                CommunicationLogEntity(
+                                    partyId = party.id,
+                                    partyName = party.name,
+                                    channel = "SMS_DIRECT",
+                                    messageType = msgType,
+                                    recipientPhone = party.phone,
+                                    messagePreview = renderedMessage,
+                                    status = when (smsResult) {
+                                        DirectSmsResult.SENT -> "SENT_DIRECT_SMS"
+                                        DirectSmsResult.PERMISSION_DENIED -> "SMS_PERMISSION_DENIED"
+                                        DirectSmsResult.INVALID_PHONE -> "INVALID_PHONE"
+                                        DirectSmsResult.FAILED -> "SMS_SEND_FAILED"
+                                    }
+                                )
                             )
-                        )
+                        }
+
+                        var waStatus: String? = null
+                        if (shouldWhatsApp) {
+                            waStatus = CommunicationUtils.shareViaWhatsAppOrChooser(
+                                context = context,
+                                phone = party.phone,
+                                message = renderedMessage,
+                                title = "Send Payment Receipt"
+                            )
+                            viewModel.recordCommunication(
+                                CommunicationLogEntity(
+                                    partyId = party.id,
+                                    partyName = party.name,
+                                    channel = "WHATSAPP_SHARE",
+                                    messageType = msgType,
+                                    recipientPhone = party.phone,
+                                    messagePreview = renderedMessage,
+                                    status = waStatus
+                                )
+                            )
+                        }
+
+                        val statusSummary = when {
+                            smsResult == DirectSmsResult.SENT && waStatus == "WHATSAPP_OPENED" ->
+                                "SMS sent directly & WhatsApp opened for ${party.name}"
+                            smsResult == DirectSmsResult.SENT ->
+                                "SMS sent directly to ${party.name}"
+                            smsResult == DirectSmsResult.PERMISSION_DENIED && waStatus == "WHATSAPP_OPENED" ->
+                                "WhatsApp opened (grant SMS permission for direct SMS)"
+                            smsResult == DirectSmsResult.PERMISSION_DENIED ->
+                                "Saved — allow SMS permission in Settings to send directly"
+                            smsResult == DirectSmsResult.FAILED ->
+                                "Saved — SMS could not be sent (check SIM/network)"
+                            waStatus == "WHATSAPP_OPENED" ->
+                                "Saved & WhatsApp opened for ${party.name}"
+                            else -> null
+                        }
+                        if (statusSummary != null) {
+                            viewModel.emitMessage(statusSummary)
+                        }
                     }
                     onDismiss()
                 }
@@ -268,6 +329,46 @@ fun TransactionEditorDialog(
                 }
             }
         }
+    }
+
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pendingOverride = pendingSaveAfterSmsPermission
+        pendingSaveAfterSmsPermission = null
+        if (pendingOverride != null) {
+            executeSave(allowDuplicateOverride = pendingOverride, attemptDirectSms = granted)
+        } else if (!granted) {
+            viewModel.emitMessage("SMS permission denied — direct SMS disabled")
+        }
+    }
+
+    fun submit(allowDuplicateOverride: Boolean) {
+        if (selectedPartyId == null) {
+            errorMsg = "Please select a customer or supplier first."
+            return
+        }
+        val previewAmountStr = if (CalculatorUtils.isArithmeticExpression(amountStr)) {
+            CalculatorUtils.evaluateExpression(amountStr)
+                ?.takeIf { it > 0.0 }
+                ?.let { CalculatorUtils.formatResultForInput(it) }
+        } else {
+            amountStr
+        }
+        val previewPaise = previewAmountStr?.let { MoneyUtils.parseRupeesToPaise(it) }
+        if (previewPaise == null || previewPaise <= 0L) {
+            errorMsg = "Please enter a valid positive ₹ amount."
+            return
+        }
+
+        val partyHasPhone = !selectedPartySummary?.party?.phone.isNullOrBlank()
+        if (sendInstantSms && partyHasPhone && !CommunicationUtils.hasSendSmsPermission(context)) {
+            // Request SEND_SMS once; as soon as user responds, save & send automatically without another screen
+            pendingSaveAfterSmsPermission = allowDuplicateOverride
+            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+            return
+        }
+        executeSave(allowDuplicateOverride = allowDuplicateOverride, attemptDirectSms = true)
     }
 
     AlertDialog(
@@ -587,7 +688,7 @@ fun TransactionEditorDialog(
                     }
                 }
 
-                // Instant SMS on Payment/Entry Save toggle
+                // Direct SMS & Simultaneous WhatsApp toggles on Save
                 val hasPhone = !selectedPartySummary?.party?.phone.isNullOrBlank()
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
@@ -608,11 +709,11 @@ fun TransactionEditorDialog(
                         Spacer(Modifier.width(8.dp))
                         Column {
                             Text(
-                                "Send Instant SMS on Save",
+                                "Send Direct SMS on Save",
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                if (hasPhone) "Opens SMS app instantly with receipt & updated balance"
+                                if (hasPhone) "Sends SMS automatically in background — no messaging app screen"
                                 else "Add a mobile number for this account to send SMS",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -621,9 +722,50 @@ fun TransactionEditorDialog(
                     }
                     Switch(
                         checked = sendInstantSms && hasPhone,
-                        onCheckedChange = { sendInstantSms = it },
+                        onCheckedChange = { enabled ->
+                            sendInstantSms = enabled
+                            if (enabled && hasPhone && !CommunicationUtils.hasSendSmsPermission(context)) {
+                                smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                            }
+                        },
                         enabled = hasPhone,
                         modifier = Modifier.testTag("txn_instant_sms_switch")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Outlined.Share,
+                            contentDescription = null,
+                            tint = khataColors.receivable,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                "Send on WhatsApp Simultaneously",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                if (hasPhone) "Opens WhatsApp chat pre-filled at the same time"
+                                else "Opens WhatsApp share sheet with receipt text",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = sendInstantWhatsApp,
+                        onCheckedChange = { sendInstantWhatsApp = it },
+                        modifier = Modifier.testTag("txn_instant_whatsapp_switch")
                     )
                 }
 

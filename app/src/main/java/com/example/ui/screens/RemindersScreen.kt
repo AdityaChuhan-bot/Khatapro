@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +70,7 @@ import com.example.ui.theme.KhataNumericTypography
 import com.example.ui.theme.LocalKhataColors
 import com.example.util.CommunicationUtils
 import com.example.util.DateUtils
+import com.example.util.DirectSmsResult
 import com.example.util.MoneyUtils
 
 private enum class BulkChannel { SMS, WHATSAPP }
@@ -97,10 +102,52 @@ fun RemindersScreen(
         )
     }
 
-    // Step-by-step compliant queue for bulk reminders (opens SMS/WhatsApp per customer with explicit user tap)
+    // Step-by-step queue for bulk reminders
     var bulkQueue by remember { mutableStateOf<List<PartyWithSummary>>(emptyList()) }
     var bulkQueueIndex by remember { mutableIntStateOf(0) }
     var bulkChannel by remember { mutableStateOf(BulkChannel.SMS) }
+    var pendingSmsAction by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingSmsAction
+        pendingSmsAction = null
+        action?.invoke(granted)
+    }
+
+    fun sendSmsWithPermission(party: PartyWithSummary, message: String, messageType: String) {
+        val dispatch: (Boolean) -> Unit = { granted ->
+            val result = if (granted) {
+                CommunicationUtils.sendDirectSms(context, party.party.phone, message)
+            } else {
+                DirectSmsResult.PERMISSION_DENIED
+            }
+            onRecordCommunication(
+                CommunicationLogEntity(
+                    partyId = party.party.id,
+                    partyName = party.party.name,
+                    channel = "SMS_DIRECT",
+                    messageType = messageType,
+                    recipientPhone = party.party.phone,
+                    messagePreview = message,
+                    status = if (result == DirectSmsResult.SENT) "SENT_DIRECT_SMS" else result.name
+                )
+            )
+            val toastMsg = when (result) {
+                DirectSmsResult.SENT -> "SMS sent directly to ${party.party.name}"
+                DirectSmsResult.PERMISSION_DENIED -> "Allow SMS permission to send directly"
+                else -> "Could not send SMS to ${party.party.name}"
+            }
+            Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+        }
+        if (CommunicationUtils.hasSendSmsPermission(context)) {
+            dispatch(true)
+        } else {
+            pendingSmsAction = dispatch
+            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -169,7 +216,7 @@ fun RemindersScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    "Reminders open your device's native SMS app or WhatsApp with the message pre-filled. You review and tap Send yourself. Standard carrier SMS charges may apply.",
+                                    "SMS reminders send directly in the background without opening Messages. WhatsApp opens each customer's chat pre-filled for 1-tap send.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -333,22 +380,7 @@ fun RemindersScreen(
                                 ) {
                                     OutlinedButton(
                                         onClick = {
-                                            val opened = CommunicationUtils.openSmsComposer(
-                                                context,
-                                                summary.party.phone,
-                                                renderedMessage
-                                            )
-                                            onRecordCommunication(
-                                                CommunicationLogEntity(
-                                                    partyId = summary.party.id,
-                                                    partyName = summary.party.name,
-                                                    channel = "SMS_INTENT",
-                                                    messageType = "REMINDER",
-                                                    recipientPhone = summary.party.phone,
-                                                    messagePreview = renderedMessage,
-                                                    status = if (opened) "OPENED_SMS_APP" else "FAILED_NO_SMS_APP"
-                                                )
-                                            )
+                                            sendSmsWithPermission(summary, renderedMessage, "REMINDER")
                                         },
                                         enabled = summary.party.phone.isNotBlank(),
                                         modifier = Modifier.weight(1f)
@@ -479,18 +511,7 @@ fun RemindersScreen(
                 Button(
                     onClick = {
                         if (bulkChannel == BulkChannel.SMS && current.party.phone.isNotBlank()) {
-                            val opened = CommunicationUtils.openSmsComposer(context, current.party.phone, message)
-                            onRecordCommunication(
-                                CommunicationLogEntity(
-                                    partyId = current.party.id,
-                                    partyName = current.party.name,
-                                    channel = "SMS_INTENT",
-                                    messageType = "BULK_REMINDER",
-                                    recipientPhone = current.party.phone,
-                                    messagePreview = message,
-                                    status = if (opened) "OPENED_SMS_APP" else "FAILED_NO_SMS_APP"
-                                )
-                            )
+                            sendSmsWithPermission(current, message, "BULK_REMINDER")
                         } else {
                             val status = CommunicationUtils.shareViaWhatsAppOrChooser(context, current.party.phone, message)
                             onRecordCommunication(
@@ -514,7 +535,7 @@ fun RemindersScreen(
                     modifier = Modifier.testTag("bulk_send_next_button")
                 ) {
                     Text(
-                        if (bulkChannel == BulkChannel.SMS) "Open SMS & Next"
+                        if (bulkChannel == BulkChannel.SMS) "Send SMS & Next"
                         else "Open WhatsApp & Next"
                     )
                 }

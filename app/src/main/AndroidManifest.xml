@@ -5,6 +5,12 @@
     <!-- Optional biometric lock (normal install-time permission) -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
+    <!-- Direct background SMS sending on payment entry (requested at runtime) -->
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+
     <!-- Package visibility queries for UPI, SMS, and WhatsApp intents (Android 11+) -->
     <queries>
         <intent>

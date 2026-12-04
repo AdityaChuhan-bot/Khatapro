@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,8 +28,8 @@ import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Badge
-import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.QrCode2
@@ -72,7 +76,6 @@ fun DashboardScreen(
     lowStockCount: Int,
     onOpenParty: (Long) -> Unit,
     onOpenTransaction: (Long) -> Unit,
-    onOpenImport: () -> Unit,
     onOpenCashbook: () -> Unit,
     onOpenBusinessCard: () -> Unit,
     onOpenReminders: () -> Unit,
@@ -80,7 +83,9 @@ fun DashboardScreen(
     onOpenInventory: () -> Unit,
     onOpenUpiQr: () -> Unit,
     onOpenCustomersTab: () -> Unit,
-    onOpenTransactionsTab: () -> Unit,
+    onOpenSuppliersTab: () -> Unit,
+    onOpenTransactions: () -> Unit,
+    onOpenReports: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalKhataStrings.current
@@ -249,7 +254,7 @@ fun DashboardScreen(
             }
         }
 
-        // Quick Actions Horizontal Strip (2-tap access to key modules)
+        // Quick Actions Horizontal Strip (Import OKCredit moved to Settings to keep Home clean)
         item {
             Row(
                 modifier = Modifier
@@ -258,29 +263,35 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 QuickActionChip(
-                    icon = Icons.Outlined.CloudDownload,
-                    label = "Import OKCredit",
-                    highlight = true,
-                    testTag = "quick_import_okcredit",
-                    onClick = onOpenImport
-                )
-                QuickActionChip(
                     icon = Icons.Outlined.AccountBalanceWallet,
                     label = "Cashbook",
+                    highlight = true,
                     testTag = "quick_cashbook",
                     onClick = onOpenCashbook
                 )
                 QuickActionChip(
-                    icon = Icons.Outlined.Badge,
-                    label = "Business Card",
-                    testTag = "quick_business_card",
-                    onClick = onOpenBusinessCard
+                    icon = Icons.Outlined.Assessment,
+                    label = strings.navReports,
+                    testTag = "quick_reports",
+                    onClick = onOpenReports
+                )
+                QuickActionChip(
+                    icon = Icons.AutoMirrored.Outlined.ReceiptLong,
+                    label = strings.navTransactions,
+                    testTag = "quick_transactions",
+                    onClick = onOpenTransactions
                 )
                 QuickActionChip(
                     icon = Icons.Outlined.NotificationsActive,
                     label = strings.bulkReminders,
                     testTag = "quick_reminders",
                     onClick = onOpenReminders
+                )
+                QuickActionChip(
+                    icon = Icons.Outlined.Badge,
+                    label = "Business Card",
+                    testTag = "quick_business_card",
+                    onClick = onOpenBusinessCard
                 )
                 QuickActionChip(
                     icon = Icons.Outlined.Receipt,
@@ -311,7 +322,7 @@ fun DashboardScreen(
                     icon = Icons.Default.ArrowDownward,
                     subtitle = "Given: ${MoneyUtils.formatRupees(summary.todayGivenPaise)}",
                     modifier = Modifier.weight(1f),
-                    onClick = onOpenTransactionsTab
+                    onClick = onOpenTransactions
                 )
                 MetricPillCard(
                     label = strings.monthlyCollection,
@@ -321,7 +332,7 @@ fun DashboardScreen(
                     icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                     subtitle = "Credit: ${MoneyUtils.formatRupees(summary.monthlyGivenPaise)}",
                     modifier = Modifier.weight(1f),
-                    onClick = onOpenTransactionsTab
+                    onClick = onOpenReports
                 )
             }
         }
@@ -399,12 +410,21 @@ fun DashboardScreen(
                 )
             }
             item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onOpenCustomersTab)
+                                .padding(4.dp)
+                        ) {
                             Text("Customer Receivables", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
                                 MoneyUtils.formatRupees(summary.customerOutstandingPaise),
@@ -412,7 +432,13 @@ fun DashboardScreen(
                                 color = khataColors.receivable
                             )
                         }
-                        Column(horizontalAlignment = Alignment.End) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onOpenSuppliersTab)
+                                .padding(4.dp)
+                        ) {
                             Text("Supplier Payables", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
                                 MoneyUtils.formatRupees(summary.supplierOutstandingPaise),
@@ -458,7 +484,7 @@ fun DashboardScreen(
             SectionHeader(
                 title = strings.recentTransactions,
                 actionLabel = if (summary.recentTransactions.isNotEmpty()) "See All" else null,
-                onAction = onOpenTransactionsTab
+                onAction = onOpenTransactions
             )
         }
 
@@ -468,9 +494,9 @@ fun DashboardScreen(
                     EmptyStateView(
                         icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                         title = "Welcome to KhataPro",
-                        subtitle = "Record your first credit or payment entry, or import your existing OKCredit backup with full verification.",
-                        actionLabel = "Import OKCredit Backup",
-                        onAction = onOpenImport
+                        subtitle = "Record your first credit or payment entry, or open Customers and Suppliers below to add accounts.",
+                        actionLabel = "Open Customers",
+                        onAction = onOpenCustomersTab
                     )
                 }
             }
@@ -480,7 +506,9 @@ fun DashboardScreen(
                 val amountColor = if (isGave) khataColors.payable else khataColors.receivable
                 val badgeBg = if (isGave) khataColors.payableContainer else khataColors.receivableContainer
                 GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(),
                     cornerRadius = 16.dp,
                     onClick = { onOpenTransaction(item.transaction.id) }
                 ) {
@@ -559,11 +587,13 @@ private fun QuickActionChip(
     highlight: Boolean = false,
     onClick: () -> Unit
 ) {
+    val khataColors = LocalKhataColors.current
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-        tonalElevation = if (highlight) 0.dp else 1.dp,
+        color = if (highlight) MaterialTheme.colorScheme.primary else khataColors.glassSurface,
+        border = if (highlight) null else BorderStroke(1.dp, khataColors.glassBorder),
+        tonalElevation = 0.dp,
         modifier = Modifier.testTag(testTag)
     ) {
         Row(

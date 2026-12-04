@@ -4,26 +4,42 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -74,6 +90,7 @@ import com.example.ui.viewmodel.KhataProViewModel
 
 const val ROUTE_HOME = "home"
 const val ROUTE_CUSTOMERS = "customers"
+const val ROUTE_SUPPLIERS = "suppliers"
 const val ROUTE_TRANSACTIONS = "transactions"
 const val ROUTE_REPORTS = "reports"
 const val ROUTE_SETTINGS = "settings"
@@ -89,7 +106,8 @@ const val ROUTE_UPI_QR = "upi_qr?partyId={partyId}&amountPaise={amountPaise}"
 private data class TopLevelDestination(
     val route: String,
     val label: String,
-    val icon: ImageVector,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
     val testTag: String
 )
 
@@ -97,6 +115,13 @@ private data class TransactionModalRequest(
     val editingTransactionId: Long? = null,
     val preselectedPartyId: Long? = null,
     val preselectedType: TransactionType = TransactionType.YOU_GAVE
+)
+
+private val TopLevelRoutes = setOf(
+    ROUTE_HOME,
+    ROUTE_CUSTOMERS,
+    ROUTE_SUPPLIERS,
+    ROUTE_SETTINGS
 )
 
 class MainActivity : FragmentActivity() {
@@ -174,19 +199,22 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
         }
     }
 
-    val topDestinations = listOf(
-        TopLevelDestination(ROUTE_HOME, strings.navHome, Icons.Outlined.Home, "nav_home"),
-        TopLevelDestination(ROUTE_CUSTOMERS, strings.navCustomers, Icons.Outlined.Group, "nav_customers"),
-        TopLevelDestination(ROUTE_TRANSACTIONS, strings.navTransactions, Icons.Outlined.ReceiptLong, "nav_transactions"),
-        TopLevelDestination(ROUTE_REPORTS, strings.navReports, Icons.Outlined.Assessment, "nav_reports"),
-        TopLevelDestination(ROUTE_SETTINGS, strings.navSettings, Icons.Outlined.Settings, "nav_settings")
-    )
+    // Focused 4-tab bottom navigation: Home, Customers, Suppliers, Settings
+    val topDestinations = remember(strings) {
+        listOf(
+            TopLevelDestination(ROUTE_HOME, strings.navHome, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
+            TopLevelDestination(ROUTE_CUSTOMERS, strings.customers, Icons.Filled.Group, Icons.Outlined.Group, "nav_customers"),
+            TopLevelDestination(ROUTE_SUPPLIERS, strings.suppliers, Icons.Filled.Storefront, Icons.Outlined.Storefront, "nav_suppliers"),
+            TopLevelDestination(ROUTE_SETTINGS, strings.navSettings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
+        )
+    }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
-    val isTopLevel = currentRoute in topDestinations.map { it.route }
+    val isTopLevel = currentRoute in TopLevelRoutes
 
     fun navigateTopLevel(route: String) {
+        if (currentRoute == route) return
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
@@ -210,11 +238,24 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                     containerColor = MaterialTheme.colorScheme.surface
                 ) {
                     topDestinations.forEach { dest ->
+                        val selected = currentRoute == dest.route
                         NavigationRailItem(
-                            selected = currentRoute == dest.route,
+                            selected = selected,
                             onClick = { navigateTopLevel(dest.route) },
-                            icon = { Icon(dest.icon, contentDescription = dest.label) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                    contentDescription = dest.label
+                                )
+                            },
                             label = { Text(dest.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
                             modifier = Modifier.testTag(dest.testTag)
                         )
                     }
@@ -223,30 +264,57 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
 
             Scaffold(
                 modifier = Modifier.weight(1f),
+                containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 bottomBar = {
                     if (!useRail && isTopLevel) {
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                            topDestinations.forEach { dest ->
-                                NavigationBarItem(
-                                    selected = currentRoute == dest.route,
-                                    onClick = { navigateTopLevel(dest.route) },
-                                    icon = { Icon(dest.icon, contentDescription = dest.label) },
-                                    label = {
-                                        Text(
-                                            dest.label,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    modifier = Modifier.testTag(dest.testTag)
-                                )
+                        Column {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant
+                            )
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp
+                            ) {
+                                topDestinations.forEach { dest ->
+                                    val selected = currentRoute == dest.route
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { navigateTopLevel(dest.route) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = dest.label
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                dest.label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        modifier = Modifier.testTag(dest.testTag)
+                                    )
+                                }
                             }
                         }
                     }
                 },
                 floatingActionButton = {
-                    if (isTopLevel) {
+                    AnimatedVisibility(
+                        visible = isTopLevel && currentRoute != ROUTE_SETTINGS,
+                        enter = fadeIn(tween(180)) + scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.88f),
+                        exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.88f)
+                    ) {
                         ExtendedFloatingActionButton(
                             onClick = { txnModalRequest = TransactionModalRequest() },
                             icon = { Icon(Icons.Filled.Add, contentDescription = null) },
@@ -263,9 +331,58 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
+                    val tabEnter = fadeIn(tween(190, easing = FastOutSlowInEasing)) +
+                        scaleIn(tween(190, easing = FastOutSlowInEasing), initialScale = 0.985f)
+                    val tabExit = fadeOut(tween(140, easing = FastOutSlowInEasing))
+
+                    val detailEnter = slideInHorizontally(
+                        animationSpec = tween(250, easing = FastOutSlowInEasing),
+                        initialOffsetX = { it / 5 }
+                    ) + fadeIn(tween(210, easing = FastOutSlowInEasing))
+                    val detailExit = slideOutHorizontally(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        targetOffsetX = { -it / 10 }
+                    ) + fadeOut(tween(160, easing = FastOutSlowInEasing))
+                    val detailPopEnter = slideInHorizontally(
+                        animationSpec = tween(230, easing = FastOutSlowInEasing),
+                        initialOffsetX = { -it / 10 }
+                    ) + fadeIn(tween(200, easing = FastOutSlowInEasing))
+                    val detailPopExit = slideOutHorizontally(
+                        animationSpec = tween(230, easing = FastOutSlowInEasing),
+                        targetOffsetX = { it / 5 }
+                    ) + fadeOut(tween(170, easing = FastOutSlowInEasing))
+
                     NavHost(
                         navController = navController,
-                        startDestination = ROUTE_HOME
+                        startDestination = ROUTE_HOME,
+                        enterTransition = {
+                            if (targetState.destination.route in TopLevelRoutes && initialState.destination.route in TopLevelRoutes) {
+                                tabEnter
+                            } else {
+                                detailEnter
+                            }
+                        },
+                        exitTransition = {
+                            if (targetState.destination.route in TopLevelRoutes && initialState.destination.route in TopLevelRoutes) {
+                                tabExit
+                            } else {
+                                detailExit
+                            }
+                        },
+                        popEnterTransition = {
+                            if (targetState.destination.route in TopLevelRoutes && initialState.destination.route in TopLevelRoutes) {
+                                tabEnter
+                            } else {
+                                detailPopEnter
+                            }
+                        },
+                        popExitTransition = {
+                            if (targetState.destination.route in TopLevelRoutes && initialState.destination.route in TopLevelRoutes) {
+                                tabExit
+                            } else {
+                                detailPopExit
+                            }
+                        }
                     ) {
                         composable(ROUTE_HOME) {
                             DashboardScreen(
@@ -276,7 +393,6 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 onOpenTransaction = { txnId ->
                                     txnModalRequest = TransactionModalRequest(editingTransactionId = txnId)
                                 },
-                                onOpenImport = { navController.navigate(ROUTE_IMPORT_WIZARD) },
                                 onOpenCashbook = { navController.navigate(ROUTE_CASHBOOK) },
                                 onOpenBusinessCard = { navController.navigate(ROUTE_BUSINESS_CARD) },
                                 onOpenReminders = { navController.navigate(ROUTE_REMINDERS) },
@@ -284,7 +400,9 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 onOpenInventory = { navController.navigate(ROUTE_INVENTORY) },
                                 onOpenUpiQr = { openUpiQr() },
                                 onOpenCustomersTab = { navigateTopLevel(ROUTE_CUSTOMERS) },
-                                onOpenTransactionsTab = { navigateTopLevel(ROUTE_TRANSACTIONS) }
+                                onOpenSuppliersTab = { navigateTopLevel(ROUTE_SUPPLIERS) },
+                                onOpenTransactions = { navController.navigate(ROUTE_TRANSACTIONS) },
+                                onOpenReports = { navController.navigate(ROUTE_REPORTS) }
                             )
                         }
 
@@ -293,7 +411,18 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 activeParties = activeParties,
                                 archivedParties = archivedParties,
                                 onOpenParty = { partyId -> navController.navigate("party_detail/$partyId") },
-                                onSaveParty = { party -> viewModel.saveParty(party) }
+                                onSaveParty = { party -> viewModel.saveParty(party) },
+                                fixedPartyType = PartyType.CUSTOMER
+                            )
+                        }
+
+                        composable(ROUTE_SUPPLIERS) {
+                            CustomersScreen(
+                                activeParties = activeParties,
+                                archivedParties = archivedParties,
+                                onOpenParty = { partyId -> navController.navigate("party_detail/$partyId") },
+                                onSaveParty = { party -> viewModel.saveParty(party) },
+                                fixedPartyType = PartyType.SUPPLIER
                             )
                         }
 
@@ -303,7 +432,8 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 auditLogs = recentAuditLogs,
                                 onOpenTransaction = { txnId ->
                                     txnModalRequest = TransactionModalRequest(editingTransactionId = txnId)
-                                }
+                                },
+                                onBack = { navController.popBackStack() }
                             )
                         }
 
@@ -315,7 +445,8 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 onOpenParty = { partyId -> navController.navigate("party_detail/$partyId") },
                                 onOpenBilling = { navController.navigate(ROUTE_BILLING) },
                                 onOpenInventory = { navController.navigate(ROUTE_INVENTORY) },
-                                onOpenUpiQr = { openUpiQr() }
+                                onOpenUpiQr = { openUpiQr() },
+                                onBack = { navController.popBackStack() }
                             )
                         }
 
@@ -331,6 +462,7 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 onSetBiometricEnabled = viewModel::setBiometricEnabled,
                                 onSetAutoBackupEnabled = viewModel::setAutoBackupEnabled,
                                 onSetAutoSmsOnPaymentEnabled = viewModel::setAutoSmsOnPaymentEnabled,
+                                onSetAutoWhatsAppOnPaymentEnabled = viewModel::setAutoWhatsAppOnPaymentEnabled,
                                 onUpdateTemplates = viewModel::updateMessageTemplates,
                                 onCreateLocalBackup = viewModel::createLocalBackup,
                                 onExportBackupToUri = viewModel::exportBackupToUri,
@@ -338,6 +470,8 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 onRestoreBackupPayload = viewModel::restoreBackupPayload,
                                 onExportCsv = { onReady -> viewModel.exportCsv(onFileReady = onReady) },
                                 onOpenImportWizard = { navController.navigate(ROUTE_IMPORT_WIZARD) },
+                                onOpenReports = { navController.navigate(ROUTE_REPORTS) },
+                                onOpenTransactions = { navController.navigate(ROUTE_TRANSACTIONS) },
                                 onEmitMessage = viewModel::emitMessage
                             )
                         }
@@ -469,7 +603,7 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
     if (showQuickAddPartyDialog) {
         PartyEditorDialog(
             initialParty = null,
-            defaultType = PartyType.CUSTOMER,
+            defaultType = if (currentRoute == ROUTE_SUPPLIERS) PartyType.SUPPLIER else PartyType.CUSTOMER,
             onDismiss = { showQuickAddPartyDialog = false },
             onSave = { party ->
                 viewModel.saveParty(party) { newPartyId ->

@@ -21,10 +21,12 @@ import com.example.data.local.entity.CommunicationLogEntity
 import com.example.data.local.entity.InvoiceEntity
 import com.example.data.local.entity.InvoiceItemEntity
 import com.example.data.local.entity.PartyEntity
+import com.example.data.local.entity.PaymentMethod
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.StockMovementEntity
 import com.example.data.local.entity.StockMovementType
 import com.example.data.local.entity.TransactionEntity
+import com.example.data.local.entity.TransactionType
 import com.example.data.repository.DashboardSummary
 import com.example.data.repository.InvoiceWithItems
 import com.example.data.repository.LedgerEntryWithRunningBalance
@@ -182,6 +184,54 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.updatePartyNextDueDate(partyId, nextDueDate)
             emitMessage(if (nextDueDate != null) "Collection due date set" else "Collection due date cleared")
+        }
+    }
+
+    /**
+     * Settles an account's outstanding balance cleanly to ₹0 (no money receivable or payable)
+     * by recording a balancing settlement transaction while preserving complete ledger history.
+     */
+    fun settlePartyAccount(
+        partyId: Long,
+        currentNetBalancePaise: Long,
+        paymentMethod: PaymentMethod = PaymentMethod.CASH,
+        note: String = "",
+        onSettled: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            if (currentNetBalancePaise == 0L) {
+                emitMessage("Account is already settled (₹0)")
+                return@launch
+            }
+            val balancingType = if (currentNetBalancePaise > 0L) {
+                TransactionType.YOU_GOT
+            } else {
+                TransactionType.YOU_GAVE
+            }
+            val balancingAmount = kotlin.math.abs(currentNetBalancePaise)
+            val now = System.currentTimeMillis()
+            val result = repository.addTransaction(
+                transaction = TransactionEntity(
+                    partyId = partyId,
+                    type = balancingType.name,
+                    amountPaise = balancingAmount,
+                    timestamp = now,
+                    description = "Account Settled",
+                    note = note.trim().ifBlank { "Full settlement — no money receivable or payable" },
+                    paymentMethod = paymentMethod.name,
+                    category = "Settlement",
+                    createdAt = now,
+                    updatedAt = now
+                ),
+                allowDuplicateOverride = true
+            )
+            if (result is SaveTransactionResult.Success) {
+                repository.updatePartyNextDueDate(partyId, null)
+                emitMessage("Account settled — balance is now ₹0")
+                onSettled()
+            } else if (result is SaveTransactionResult.ValidationError) {
+                emitMessage(result.message)
+            }
         }
     }
 
@@ -627,6 +677,10 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
 
     fun setAutoSmsOnPaymentEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setAutoSmsOnPaymentEnabled(enabled) }
+    }
+
+    fun setAutoWhatsAppOnPaymentEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAutoWhatsAppOnPaymentEnabled(enabled) }
     }
 
     fun updateMessageTemplates(reminder: String, receipt: String) {

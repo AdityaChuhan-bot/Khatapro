@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.CloudDownload
@@ -44,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +94,7 @@ fun SettingsScreen(
     onSetBiometricEnabled: (Boolean) -> Unit,
     onSetAutoBackupEnabled: (Boolean) -> Unit,
     onSetAutoSmsOnPaymentEnabled: (Boolean) -> Unit,
+    onSetAutoWhatsAppOnPaymentEnabled: (Boolean) -> Unit = {},
     onUpdateTemplates: (String, String) -> Unit,
     onCreateLocalBackup: (String?, (File) -> Unit) -> Unit,
     onExportBackupToUri: (Uri, String?) -> Unit,
@@ -96,6 +102,8 @@ fun SettingsScreen(
     onRestoreBackupPayload: (String, String?, (RestoreResult) -> Unit) -> Unit,
     onExportCsv: ((File) -> Unit) -> Unit,
     onOpenImportWizard: () -> Unit,
+    onOpenReports: () -> Unit = {},
+    onOpenTransactions: () -> Unit = {},
     onEmitMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -131,6 +139,17 @@ fun SettingsScreen(
         pendingExportPassphrase = null
     }
 
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onSetAutoSmsOnPaymentEnabled(true)
+            onEmitMessage("Direct SMS permission granted")
+        } else {
+            onEmitMessage("Allow SMS permission to send receipts directly without opening Messages")
+        }
+    }
+
     val restoreDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -164,7 +183,7 @@ fun SettingsScreen(
                     Icon(
                         Icons.Outlined.VerifiedUser,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                        tint = Color.White,
                         modifier = Modifier.size(28.dp)
                     )
                     Spacer(Modifier.width(12.dp))
@@ -172,25 +191,67 @@ fun SettingsScreen(
                         Text(
                             settings.businessName.ifBlank { strings.appName },
                             style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onPrimary
+                            color = Color.White
                         )
                         Text(
                             strings.zeroAdsBanner,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                            color = Color.White.copy(alpha = 0.80f)
                         )
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = { showProfileDialog = true },
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("settings_edit_business_button")
                 ) {
-                    Icon(Icons.Outlined.Business, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
+                    Icon(Icons.Outlined.Business, contentDescription = null, tint = Color.White)
                     Spacer(Modifier.width(8.dp))
-                    Text("Edit Business Profile & UPI ID", color = MaterialTheme.colorScheme.onPrimary)
+                    Text("Edit Business Profile & UPI ID", color = Color.White)
+                }
+            }
+        }
+
+        // Reports & All Transactions Quick Access (moved out of bottom bar for cleaner navigation)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                GlassCard(
+                    onClick = onOpenReports,
+                    cornerRadius = 16.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_reports_card")
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Assessment, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(strings.navReports, style = MaterialTheme.typography.titleSmall)
+                            Text("PDF & analytics", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                GlassCard(
+                    onClick = onOpenTransactions,
+                    cornerRadius = 16.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_transactions_card")
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(strings.navTransactions, style = MaterialTheme.typography.titleSmall)
+                            Text("Full history", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }
@@ -198,9 +259,9 @@ fun SettingsScreen(
         // OKCredit Migration Shortcut
         item {
             GlassCard(
+                onClick = onOpenImportWizard,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpenImportWizard)
                     .testTag("settings_import_okcredit_card")
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -209,7 +270,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(strings.importOkCredit, style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Import ZIP, JSON, CSV, or SQLite ledger backups with duplicate protection",
+                            "Import OKCredit PDF statements, ZIP, JSON, CSV, or SQLite backups with duplicate protection",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -477,7 +538,7 @@ fun SettingsScreen(
             }
         }
 
-        // Instant SMS on Payment Upload
+        // Direct SMS & Simultaneous WhatsApp on Payment Upload
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -486,9 +547,9 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Instant SMS on Payment Entry", style = MaterialTheme.typography.titleSmall)
+                        Text("Direct SMS on Payment Entry", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Automatically opens your SMS app pre-filled with the payment receipt & updated balance as soon as a payment is saved",
+                            "Sends payment receipt SMS directly in the background without opening the Messages app or showing another confirmation",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -496,8 +557,37 @@ fun SettingsScreen(
                     Spacer(Modifier.width(10.dp))
                     Switch(
                         checked = settings.autoSmsOnPaymentEnabled,
-                        onCheckedChange = onSetAutoSmsOnPaymentEnabled,
+                        onCheckedChange = { enabled ->
+                            if (enabled && !CommunicationUtils.hasSendSmsPermission(context)) {
+                                smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                            } else {
+                                onSetAutoSmsOnPaymentEnabled(enabled)
+                            }
+                        },
                         modifier = Modifier.testTag("settings_auto_sms_switch")
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Simultaneous WhatsApp on Payment", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Opens WhatsApp straight to the party's chat pre-filled with the receipt at the same time (requires 1 tap on WhatsApp Send)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Switch(
+                        checked = settings.autoWhatsAppOnPaymentEnabled,
+                        onCheckedChange = onSetAutoWhatsAppOnPaymentEnabled,
+                        modifier = Modifier.testTag("settings_auto_whatsapp_switch")
                     )
                 }
             }

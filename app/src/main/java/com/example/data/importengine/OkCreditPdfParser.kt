@@ -26,9 +26,11 @@ internal data class PdfParseResult(
 )
 
 /**
- * Position-aware offline PDF ledger parser tailored for OKCredit PDF backups/statements
- * (Customer Statement PDF, Supplier Statement PDF, Business/Account Report PDF, and
- * Multi-Customer Balance Summary PDFs).
+ * Position-aware offline PDF ledger parser tailored for OKCredit PDF backups/statements:
+ * - Multi-party Customer Account Statement PDFs ("Date | Customer | Notes | Payment (N) | Credit (N)")
+ * - Multi-party Supplier Account Statement PDFs ("Date | Supplier | Notes | Payment (N) | Credit (N)")
+ * - Single-party Customer/Supplier Statement PDFs with optional Running Balance column
+ * - All Customers / Suppliers Balance Summary PDFs
  */
 internal object OkCreditPdfParser {
 
@@ -41,6 +43,24 @@ internal object OkCreditPdfParser {
         val centerX: Float get() = (x + endX) / 2f
     }
 
+    private data class ColAnchor(
+        val startX: Float,
+        val endX: Float
+    ) {
+        val centerX: Float get() = (startX + endX) / 2f
+
+        /**
+         * Distance metric that matches left-aligned, center-aligned, and right-aligned columns equally well.
+         */
+        fun distanceTo(cell: TextCell): Float {
+            return minOf(
+                abs(cell.x - startX),
+                abs(cell.centerX - centerX),
+                abs(cell.endX - endX)
+            )
+        }
+    }
+
     private data class VisualRow(
         val page: Int,
         val y: Float,
@@ -50,24 +70,50 @@ internal object OkCreditPdfParser {
     }
 
     private data class TableColumnLayout(
-        val dateX: Float? = null,
-        val partyX: Float? = null,
-        val phoneX: Float? = null,
-        val noteX: Float? = null,
-        val gaveX: Float? = null,     // Credit / You Gave / Debit / Dr / Udhaar
-        val gotX: Float? = null,      // Payment / You Got / Received / Cr / Jama
-        val amountX: Float? = null,   // Generic single Amount column
-        val typeX: Float? = null,     // Type column (Credit/Payment/You Gave/You Got)
-        val balanceX: Float? = null   // Balance / Net Balance / Due
+        val dateCol: ColAnchor? = null,
+        val partyCol: ColAnchor? = null,
+        val partyColumnType: PartyType? = null,
+        val phoneCol: ColAnchor? = null,
+        val noteCol: ColAnchor? = null,
+        val creditCol: ColAnchor? = null,     // Credit / You Gave / Debit / Dr / Udhaar
+        val paymentCol: ColAnchor? = null,    // Payment / You Got / Received / Cr / Jama
+        val usesOkCreditPaymentCreditLabels: Boolean = false,
+        val amountCol: ColAnchor? = null,     // Generic single Amount column
+        val typeCol: ColAnchor? = null,       // Type column (Credit/Payment/You Gave/You Got)
+        val balanceCol: ColAnchor? = null,    // Balance / Net Balance / Due
+        val headerPaymentCount: Int? = null,
+        val headerCreditCount: Int? = null
     ) {
-        val hasDualAmountCols: Boolean get() = gaveX != null && gotX != null
+        val hasDualAmountCols: Boolean get() = creditCol != null && paymentCol != null
+        val partyX: Float? get() = partyCol?.centerX
+        val gaveX: Float? get() = creditCol?.centerX
+        val gotX: Float? get() = paymentCol?.centerX
+        val balanceX: Float? get() = balanceCol?.centerX
     }
+
+    private data class PendingPdfTransaction(
+        val page: Int,
+        val timestamp: Long,
+        var partyName: String,
+        var partyPhone: String,
+        var partyType: PartyType,
+        val txnType: TransactionType,
+        val isOkCreditPaymentColumn: Boolean?,
+        val amountPaise: Long,
+        val noteParts: MutableList<String>,
+        val openingBalancePaise: Long,
+        val rowOrderIndex: Int
+    )
 
     private val dateRegex = Regex(
         """(?i)(\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*[,\s']+\d{2,4}\b|\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b|\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b)"""
     )
     private val phoneRegex = Regex("""(?:\+?91[\s-]?)?([6-9]\d{9})\b""")
+    private val pureTenDigitPhoneRegex = Regex("""^(?:\+?91[\s-]?)?([6-9]\d{9})$""")
     private val amountRegex = Regex("""([+-]?\s*(?:₹|Rs\.?|INR)?\s*\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?|[+-]?\s*(?:₹|Rs\.?|INR)?\s*\d+(?:\.\d{1,2})?)""")
+    private val paymentCountRegex = Regex("""(?i)payment\s*\((\d+)\)""")
+    private val creditCountRegex = Regex("""(?i)credit\s*\((\d+)\)""")
+    private val billNumberRegex = Regex("""(?i)bill\s*(?:number|no\.?|#)\s*[:\-]?\s*([A-Za-z0-9\-_/]+)""")
 
     fun parsePdf(file: File, displayName: String, passphrase: String? = null): PdfParseResult {
         val rows: List<VisualRow>
@@ -119,7 +165,8 @@ internal object OkCreditPdfParser {
 
     /**
      * Extracts text grouped into visual rows and X-positioned cells across all pages,
-     * preserving column X-coordinates needed to accurately distinguish Credit vs Payment columns.
+     * preserving column X-coordinates needed to accurately distinguish Payment vs Credit columns
+     * and merge multi-line party phones and wrapped notes.
      */
     private fun extractVisualRows(document: PDDocument): List<VisualRow> {
         val allRows = mutableListOf<VisualRow>()
@@ -136,7 +183,7 @@ internal object OkCreditPdfParser {
                 override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
                     val trimmed = text?.trim().orEmpty()
                     if (trimmed.isEmpty() || textPositions.isNullOrEmpty()) return
-                    // Split spans when there is a large horizontal gap (> 12pt) into separate table cells
+                    // Split spans when there is a large horizontal gap (> 10pt) into separate table cells
                     val buf = StringBuilder()
                     var cellStartX = textPositions.first().xDirAdj
                     var cellEndX = cellStartX + textPositions.first().widthDirAdj
@@ -195,24 +242,46 @@ internal object OkCreditPdfParser {
         val warnings = mutableListOf<String>()
         val unsupported = mutableSetOf<String>()
         val partiesMap = linkedMapOf<String, ParsedImportParty>()
-        val transactions = mutableListOf<ParsedImportTransaction>()
+        val finalizedTransactions = mutableListOf<Pair<Int, ParsedImportTransaction>>()
 
-        val fullDocLower = rows.take(40).joinToString(" ") { it.fullText }.lowercase(Locale.US)
+        val topRowsTextLower = rows.take(40).joinToString(" ") { it.fullText }.lowercase(Locale.US)
         val fileNameLower = displayName.lowercase(Locale.US)
-        val defaultPartyType = if (
-            fileNameLower.contains("supplier") ||
-            fullDocLower.contains("supplier statement") ||
-            fullDocLower.contains("supplier ledger") ||
-            fullDocLower.contains("supplier report") ||
-            fullDocLower.contains("suppliers list")
-        ) PartyType.SUPPLIER else PartyType.CUSTOMER
+        val firstDetectedHeader = rows.firstNotNullOfOrNull { detectTableHeaderLayout(it) }
+        val documentHasTableHeader = firstDetectedHeader != null
+        val isMultiPartyStatement = firstDetectedHeader?.partyCol != null ||
+            topRowsTextLower.contains("all customers") ||
+            topRowsTextLower.contains("all suppliers")
 
-        // Detect header party info (for single-customer/supplier OKCredit statement PDFs)
-        var activePartyName = extractDocumentPartyName(rows, displayName)
-        var activePartyPhone = extractDocumentPartyPhone(rows)
+        val defaultPartyType = when {
+            firstDetectedHeader?.partyColumnType != null -> firstDetectedHeader.partyColumnType
+            fileNameLower.contains("supplier") ||
+                topRowsTextLower.contains("supplier account statement") ||
+                topRowsTextLower.contains("supplier statement") ||
+                topRowsTextLower.contains("supplier ledger") ||
+                topRowsTextLower.contains("supplier report") ||
+                topRowsTextLower.contains("suppliers list") ||
+                topRowsTextLower.contains("all suppliers") ||
+                topRowsTextLower.contains("you will pay your suppliers") -> PartyType.SUPPLIER
+            else -> PartyType.CUSTOMER
+        }
+
+        // Only extract document-level party info for single-party statements (never pull business owner's
+        // header name/phone like "Aditi Mart / Mobile: 9899167149" onto multi-party customer/supplier rows!)
+        var activePartyName = if (isMultiPartyStatement) "" else extractDocumentPartyName(rows, displayName)
+        var activePartyPhone = if (isMultiPartyStatement) "" else extractDocumentPartyPhone(rows)
         var activePartyType = defaultPartyType
-        var activeOpeningBalancePaise = extractOpeningBalancePaise(rows)
+        var activeOpeningBalancePaise = if (isMultiPartyStatement) 0L else extractOpeningBalancePaise(rows)
         var layout = TableColumnLayout()
+
+        // Track PDF header expected counts & totals for automatic accuracy verification
+        var expectedPaymentCount: Int? = null
+        var expectedCreditCount: Int? = null
+        var expectedPaymentPaise: Long? = null
+        var expectedCreditPaise: Long? = null
+        var parsedPaymentColCount = 0
+        var parsedCreditColCount = 0
+        var parsedPaymentColPaise = 0L
+        var parsedCreditColPaise = 0L
 
         fun ensureParty(
             name: String,
@@ -251,6 +320,80 @@ internal object OkCreditPdfParser {
             return created
         }
 
+        var pendingTxn: PendingPdfTransaction? = null
+        var rowOrderCounter = 0
+
+        fun flushPendingTxn() {
+            val pending = pendingTxn ?: return
+            pendingTxn = null
+
+            val combinedNotes = pending.noteParts
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .take(200)
+
+            val refNumber = billNumberRegex.find(combinedNotes)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val noteLower = combinedNotes.lowercase(Locale.US)
+            val method = when {
+                noteLower.contains("upi") ||
+                    noteLower.contains("gpay") ||
+                    noteLower.contains("google pay") ||
+                    noteLower.contains("phonepe") ||
+                    noteLower.contains("phone pay") ||
+                    noteLower.contains("paytm") ||
+                    noteLower.contains("online") -> PaymentMethod.UPI
+                noteLower.contains("bank") || noteLower.contains("neft") || noteLower.contains("imps") -> PaymentMethod.BANK_TRANSFER
+                noteLower.contains("cheque") || noteLower.contains("check") -> PaymentMethod.CHEQUE
+                noteLower.contains("card") -> PaymentMethod.CARD
+                else -> PaymentMethod.CASH
+            }
+
+            val party = ensureParty(
+                name = pending.partyName,
+                phone = pending.partyPhone,
+                type = pending.partyType,
+                openingBalancePaise = pending.openingBalancePaise
+            )
+
+            when (pending.isOkCreditPaymentColumn) {
+                true -> {
+                    parsedPaymentColCount++
+                    parsedPaymentColPaise += pending.amountPaise
+                }
+                false -> {
+                    parsedCreditColCount++
+                    parsedCreditColPaise += pending.amountPaise
+                }
+                null -> Unit
+            }
+
+            val defaultLabel = if (pending.txnType == TransactionType.YOU_GAVE) {
+                "Credit (PDF Import)"
+            } else {
+                "Payment (PDF Import)"
+            }
+
+            finalizedTransactions.add(
+                pending.rowOrderIndex to ParsedImportTransaction(
+                    partyTempKey = party.tempKey,
+                    partyDisplayName = party.name,
+                    externalId = null,
+                    type = pending.txnType,
+                    amountPaise = pending.amountPaise,
+                    timestamp = pending.timestamp,
+                    description = combinedNotes.ifBlank { defaultLabel },
+                    note = "",
+                    paymentMethod = method,
+                    referenceNumber = refNumber
+                )
+            )
+        }
+
+        var hasSeenTableHeader = false
+        var justSawTableHeader = false
         var inTransactionTable = false
         var inSummaryTable = false
         var skippedUnparsedLines = 0
@@ -260,12 +403,23 @@ internal object OkCreditPdfParser {
             if (text.isBlank()) continue
             val lower = text.lowercase(Locale.US)
 
-            // Skip page footers & summary totals
-            if (isFooterOrTotalsRow(lower)) continue
+            // Flush pending transaction when transitioning to a new page
+            if (pendingTxn != null && pendingTxn!!.page != row.page) {
+                flushPendingTxn()
+            }
+
+            // Skip page footers & summary totals (e.g., "Powered by", "Total", "Net balance")
+            if (isFooterOrTotalsRow(lower)) {
+                flushPendingTxn()
+                justSawTableHeader = false
+                continue
+            }
 
             // Detect inline section switch (e.g., "Customer: Ramesh Traders (+91 9876543210)" or "Supplier: ABC")
             val sectionHeader = detectSectionPartyHeader(text)
             if (sectionHeader != null) {
+                flushPendingTxn()
+                justSawTableHeader = false
                 activePartyName = sectionHeader.first
                 activePartyPhone = sectionHeader.second.ifBlank { activePartyPhone }
                 activePartyType = sectionHeader.third
@@ -274,61 +428,106 @@ internal object OkCreditPdfParser {
                 continue
             }
 
-            // Detect table header row to calibrate column X-coordinates!
+            // Detect table header row to calibrate column X-coordinates on every page
             val detectedLayout = detectTableHeaderLayout(row)
             if (detectedLayout != null) {
+                flushPendingTxn()
                 layout = detectedLayout
-                inTransactionTable = detectedLayout.dateX != null || !lower.contains("customer") && !lower.contains("supplier")
-                inSummaryTable = detectedLayout.dateX == null && detectedLayout.partyX != null
+                hasSeenTableHeader = true
+                justSawTableHeader = true
+                if (detectedLayout.headerPaymentCount != null && expectedPaymentCount == null) {
+                    expectedPaymentCount = detectedLayout.headerPaymentCount
+                }
+                if (detectedLayout.headerCreditCount != null && expectedCreditCount == null) {
+                    expectedCreditCount = detectedLayout.headerCreditCount
+                }
+                inTransactionTable = detectedLayout.dateCol != null ||
+                    (!lower.contains("customer") && !lower.contains("supplier"))
+                inSummaryTable = detectedLayout.dateCol == null && detectedLayout.partyCol != null
                 continue
             }
 
-            // 1. Try parsing as a dated transaction row (works for single-party AND multi-party transaction tables)
-            val dateMatch = dateRegex.find(text)
-            if (dateMatch != null) {
-                val parsedDate = DateUtils.parseFlexibleDate(dateMatch.value)
-                if (parsedDate != null) {
-                    val parsed = parseTransactionRow(
-                        row = row,
-                        dateMatch = dateMatch,
-                        timestamp = parsedDate,
-                        layout = layout,
-                        defaultPartyName = activePartyName,
-                        defaultPartyPhone = activePartyPhone,
-                        defaultPartyType = activePartyType,
-                        ensureParty = { n, p, t -> ensureParty(n, p, t, activeOpeningBalancePaise) }
-                    )
-                    if (parsed != null) {
-                        transactions.add(parsed)
-                        // Reset opening balance once attached to party
-                        activeOpeningBalancePaise = 0L
-                        continue
-                    } else {
-                        skippedUnparsedLines++
-                        if (unsupported.size < 8) {
-                            unsupported.add("Unparsed PDF row (p.${row.page}): ${text.take(70)}")
-                        }
-                        continue
+            // Skip the repeated header totals row directly below the table header
+            // e.g. "₹2,50,685.00    ₹3,18,730.00" under Payment (41) and Credit (134)
+            if (justSawTableHeader) {
+                val headerTotals = extractHeaderTotalsRow(row, layout)
+                if (headerTotals != null) {
+                    if (expectedPaymentPaise == null && headerTotals.first != null) {
+                        expectedPaymentPaise = headerTotals.first
                     }
+                    if (expectedCreditPaise == null && headerTotals.second != null) {
+                        expectedCreditPaise = headerTotals.second
+                    }
+                    justSawTableHeader = false
+                    continue
+                }
+                justSawTableHeader = false
+            }
+
+            // If this document has a table header, ignore pre-table metadata lines
+            // (e.g. "Created on: 02 Dec 2026, 9:39 PM", "02 Dec 1926 - 02 Dec 2026", "As of 02 Dec 2026")
+            if (documentHasTableHeader && !hasSeenTableHeader) {
+                continue
+            }
+
+            // 1. Check whether this row starts a NEW dated transaction row.
+            // When dateCol is calibrated, require the date to actually appear in the Date column so a wrapped
+            // date inside the Notes column never falsely starts a new transaction!
+            val dateCellMatch = findDateCellMatch(row, layout)
+            if (dateCellMatch != null) {
+                val (dateCell, dateMatch, parsedDate) = dateCellMatch
+                flushPendingTxn()
+                val parsed = parseTransactionRow(
+                    row = row,
+                    dateCell = dateCell,
+                    dateMatch = dateMatch,
+                    timestamp = parsedDate,
+                    layout = layout,
+                    defaultPartyName = activePartyName,
+                    defaultPartyPhone = activePartyPhone,
+                    defaultPartyType = activePartyType,
+                    openingBalancePaise = activeOpeningBalancePaise,
+                    rowOrderIndex = rowOrderCounter++
+                )
+                if (parsed != null) {
+                    pendingTxn = parsed
+                    activeOpeningBalancePaise = 0L
+                    continue
+                } else {
+                    skippedUnparsedLines++
+                    if (unsupported.size < 8) {
+                        unsupported.add("Unparsed PDF row (p.${row.page}): ${text.take(70)}")
+                    }
+                    continue
                 }
             }
 
-            // 2. Try parsing as a Customer/Supplier Balance Summary row (e.g., OKCredit All Customers PDF)
-            if (inSummaryTable || (!inTransactionTable && layout.partyX != null)) {
+            // 2. If a dated transaction is currently open on the same page, attach continuation lines
+            // (Line 2 party mobile number directly below Customer/Supplier name + wrapped Notes lines!)
+            val currentPending = pendingTxn
+            if (currentPending != null && inTransactionTable && row.page == currentPending.page) {
+                val merged = mergeContinuationRow(currentPending, row, layout)
+                if (merged) continue
+            }
+
+            // 3. Try parsing as a Customer/Supplier Balance Summary row (e.g., OKCredit All Customers PDF)
+            if (inSummaryTable || (!inTransactionTable && layout.partyCol != null)) {
                 val summaryAdded = parseSummaryPartyRow(
                     row = row,
                     layout = layout,
                     defaultPartyType = activePartyType,
                     ensureParty = ::ensureParty,
-                    onSummaryTransaction = { transactions.add(it) }
+                    onSummaryTransaction = { finalizedTransactions.add(rowOrderCounter++ to it) }
                 )
                 if (summaryAdded) continue
             }
         }
 
+        flushPendingTxn()
+
         // Fallback pass: if structured table headers weren't found (e.g. minimalist OKCredit customer list PDF
         // with "Name | Mobile | ₹1,200 Due" lines), parse customer summary rows heuristically
-        if (partiesMap.isEmpty() && transactions.isEmpty()) {
+        if (partiesMap.isEmpty() && finalizedTransactions.isEmpty()) {
             for (row in rows) {
                 val text = row.fullText
                 val lower = text.lowercase(Locale.US)
@@ -342,7 +541,7 @@ internal object OkCreditPdfParser {
             ensureParty(activePartyName, activePartyPhone, activePartyType, activeOpeningBalancePaise)
         }
 
-        if (partiesMap.isEmpty() && transactions.isEmpty()) {
+        if (partiesMap.isEmpty() && finalizedTransactions.isEmpty()) {
             return PdfParseResult(
                 warnings = listOf("Extracted ${rows.size} text lines across $pageCount page(s) from '$displayName', but no recognizable ledger rows were matched."),
                 unsupportedFields = rows.take(5).map { "Sample line: ${it.fullText.take(65)}" },
@@ -359,18 +558,47 @@ internal object OkCreditPdfParser {
             warnings.add("Skipped $skippedUnparsedLines line(s) in '$displayName' that contained a date but no parseable amount.")
         }
 
+        // Verify parsed counts and paisa sums against PDF header totals whenever present
+        var totalsVerified = false
+        if (expectedPaymentCount != null || expectedCreditCount != null || expectedPaymentPaise != null || expectedCreditPaise != null) {
+            val mismatches = mutableListOf<String>()
+            if (expectedPaymentCount != null && parsedPaymentColCount != expectedPaymentCount) {
+                mismatches.add("Payment count: expected $expectedPaymentCount, extracted $parsedPaymentColCount")
+            }
+            if (expectedCreditCount != null && parsedCreditColCount != expectedCreditCount) {
+                mismatches.add("Credit count: expected $expectedCreditCount, extracted $parsedCreditColCount")
+            }
+            if (expectedPaymentPaise != null && parsedPaymentColPaise != expectedPaymentPaise) {
+                mismatches.add("Payment total: expected ${MoneyUtils.formatRupees(expectedPaymentPaise, showZeroPaise = true)}, extracted ${MoneyUtils.formatRupees(parsedPaymentColPaise, showZeroPaise = true)}")
+            }
+            if (expectedCreditPaise != null && parsedCreditColPaise != expectedCreditPaise) {
+                mismatches.add("Credit total: expected ${MoneyUtils.formatRupees(expectedCreditPaise, showZeroPaise = true)}, extracted ${MoneyUtils.formatRupees(parsedCreditColPaise, showZeroPaise = true)}")
+            }
+            if (mismatches.isEmpty()) {
+                totalsVerified = true
+            } else {
+                warnings.add("PDF header total mismatch in '$displayName': ${mismatches.joinToString("; ")}")
+            }
+        }
+
+        // Sort chronologically while keeping original PDF order deterministic for same-day entries
+        val sortedTransactions = finalizedTransactions
+            .sortedWith(compareBy<Pair<Int, ParsedImportTransaction>> { it.second.timestamp }.thenByDescending { it.first })
+            .map { it.second }
+
         val categories = buildList {
             add("PDF ($pageCount page${if (pageCount == 1) "" else "s"})")
             val custCount = partiesMap.values.count { it.type == PartyType.CUSTOMER }
             val suppCount = partiesMap.values.count { it.type == PartyType.SUPPLIER }
             if (custCount > 0) add("Customers ($custCount)")
             if (suppCount > 0) add("Suppliers ($suppCount)")
-            if (transactions.isNotEmpty()) add("Transactions (${transactions.size})")
+            if (sortedTransactions.isNotEmpty()) add("Transactions (${sortedTransactions.size})")
+            if (totalsVerified) add("PDF Totals Verified")
         }
 
         return PdfParseResult(
             parties = partiesMap.values.toList(),
-            transactions = transactions.sortedBy { it.timestamp },
+            transactions = sortedTransactions,
             categories = categories,
             warnings = warnings,
             unsupportedFields = unsupported.toList()
@@ -379,94 +607,221 @@ internal object OkCreditPdfParser {
 
     private fun detectTableHeaderLayout(row: VisualRow): TableColumnLayout? {
         val lower = row.fullText.lowercase(Locale.US)
-        val hasLedgerKeywords = listOf("date", "credit", "payment", "you gave", "you got", "debit", "balance", "amount", "customer", "supplier", "party")
-            .count { lower.contains(it) }
+        val hasLedgerKeywords = listOf(
+            "date", "credit", "payment", "you gave", "you got",
+            "debit", "balance", "amount", "customer", "supplier", "party"
+        ).count { lower.contains(it) }
         if (hasLedgerKeywords < 2) return null
 
-        var dateX: Float? = null
-        var partyX: Float? = null
-        var phoneX: Float? = null
-        var noteX: Float? = null
-        var gaveX: Float? = null
-        var gotX: Float? = null
-        var amountX: Float? = null
-        var typeX: Float? = null
-        var balanceX: Float? = null
+        var dateCol: ColAnchor? = null
+        var partyCol: ColAnchor? = null
+        var partyColumnType: PartyType? = null
+        var phoneCol: ColAnchor? = null
+        var noteCol: ColAnchor? = null
+        var creditCol: ColAnchor? = null
+        var paymentCol: ColAnchor? = null
+        var sawPaymentLabel = false
+        var sawCreditLabel = false
+        var sawExplicitGaveGot = false
+        var amountCol: ColAnchor? = null
+        var typeCol: ColAnchor? = null
+        var balanceCol: ColAnchor? = null
 
         for (cell in row.cells) {
             val c = cell.text.lowercase(Locale.US).trim()
+            val anchor = ColAnchor(cell.x, cell.endX)
             when {
-                c.contains("date") || c.contains("time") -> if (dateX == null) dateX = cell.centerX
-                c.contains("customer") || c.contains("supplier") || c.contains("party") || c == "name" ->
-                    if (partyX == null) partyX = cell.centerX
+                c.contains("date") || c.contains("time") -> if (dateCol == null) dateCol = anchor
+                c.contains("supplier") -> {
+                    if (partyCol == null) {
+                        partyCol = anchor
+                        partyColumnType = PartyType.SUPPLIER
+                    }
+                }
+                c.contains("customer") -> {
+                    if (partyCol == null) {
+                        partyCol = anchor
+                        partyColumnType = PartyType.CUSTOMER
+                    }
+                }
+                c.contains("party") || c == "name" -> if (partyCol == null) partyCol = anchor
                 c.contains("mobile") || c.contains("phone") || c.contains("contact") ->
-                    if (phoneX == null) phoneX = cell.centerX
+                    if (phoneCol == null) phoneCol = anchor
                 c.contains("you gave") || c.contains("gave") || c.contains("debit") || c == "dr" ||
-                    c.contains("udhaar") || c.contains("udhar") || (c.contains("credit") && !c.contains("okcredit")) ->
-                    if (gaveX == null) gaveX = cell.centerX
-                c.contains("you got") || c.contains("got") || c.contains("payment") || c.contains("received") ||
-                    c == "cr" || c.contains("jama") ->
-                    if (gotX == null) gotX = cell.centerX
+                    c.contains("udhaar") || c.contains("udhar") -> {
+                    if (creditCol == null) creditCol = anchor
+                    sawExplicitGaveGot = true
+                }
+                c.contains("credit") && !c.contains("okcredit") -> {
+                    if (creditCol == null) creditCol = anchor
+                    sawCreditLabel = true
+                }
+                c.contains("you got") || c.contains("got") || c.contains("received") ||
+                    c == "cr" || c.contains("jama") -> {
+                    if (paymentCol == null) paymentCol = anchor
+                    sawExplicitGaveGot = true
+                }
+                c.contains("payment") -> {
+                    if (paymentCol == null) paymentCol = anchor
+                    sawPaymentLabel = true
+                }
                 c.contains("balance") || c.contains("net") || c == "due" ->
-                    if (balanceX == null) balanceX = cell.centerX
+                    if (balanceCol == null) balanceCol = anchor
                 c.contains("amount") || c.contains("rs") || c.contains("₹") ->
-                    if (amountX == null) amountX = cell.centerX
+                    if (amountCol == null) amountCol = anchor
                 c.contains("type") || c.contains("mode") ->
-                    if (typeX == null) typeX = cell.centerX
+                    if (typeCol == null) typeCol = anchor
                 c.contains("note") || c.contains("detail") || c.contains("particular") || c.contains("remark") || c.contains("desc") ->
-                    if (noteX == null) noteX = cell.centerX
+                    if (noteCol == null) noteCol = anchor
             }
         }
 
-        if (gaveX == null && gotX == null && amountX == null && balanceX == null) return null
+        if (creditCol == null && paymentCol == null && amountCol == null && balanceCol == null) return null
+
+        val headerPaymentCount = paymentCountRegex.find(row.fullText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val headerCreditCount = creditCountRegex.find(row.fullText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
         return TableColumnLayout(
-            dateX = dateX,
-            partyX = partyX,
-            phoneX = phoneX,
-            noteX = noteX,
-            gaveX = gaveX,
-            gotX = gotX,
-            amountX = amountX,
-            typeX = typeX,
-            balanceX = balanceX
+            dateCol = dateCol,
+            partyCol = partyCol,
+            partyColumnType = partyColumnType,
+            phoneCol = phoneCol,
+            noteCol = noteCol,
+            creditCol = creditCol,
+            paymentCol = paymentCol,
+            usesOkCreditPaymentCreditLabels = (sawPaymentLabel && sawCreditLabel && !sawExplicitGaveGot),
+            amountCol = amountCol,
+            typeCol = typeCol,
+            balanceCol = balanceCol,
+            headerPaymentCount = headerPaymentCount,
+            headerCreditCount = headerCreditCount
         )
+    }
+
+    /**
+     * Detects the summary-totals line OKCredit prints directly under the table header on every page:
+     * e.g., `₹2,50,685.00` (under Payment) and `₹3,18,730.00` (under Credit).
+     */
+    private fun extractHeaderTotalsRow(row: VisualRow, layout: TableColumnLayout): Pair<Long?, Long?>? {
+        if (!layout.hasDualAmountCols) return null
+        if (dateRegex.containsMatchIn(row.fullText)) return null
+        val paymentCol = layout.paymentCol ?: return null
+        val creditCol = layout.creditCol ?: return null
+
+        // Every cell on this line must be a pure money cell positioned under Payment or Credit
+        val parsedCells = row.cells.map { cell -> cell to parsePureAmountCell(cell.text) }
+        if (parsedCells.isEmpty() || parsedCells.any { it.second == null }) return null
+
+        var paymentTotal: Long? = null
+        var creditTotal: Long? = null
+        for ((cell, amount) in parsedCells) {
+            val distPay = paymentCol.distanceTo(cell)
+            val distCred = creditCol.distanceTo(cell)
+            if (minOf(distPay, distCred) > 95f) return null
+            if (distPay < distCred) {
+                paymentTotal = abs(amount!!)
+            } else {
+                creditTotal = abs(amount!!)
+            }
+        }
+        return if (paymentTotal != null || creditTotal != null) paymentTotal to creditTotal else null
+    }
+
+    private fun findDateCellMatch(
+        row: VisualRow,
+        layout: TableColumnLayout
+    ): Triple<TextCell?, MatchResult, Long>? {
+        val dateCol = layout.dateCol
+        if (dateCol != null) {
+            val candidateCell = row.cells.firstOrNull { cell ->
+                abs(cell.x - dateCol.startX) <= 50f && dateRegex.containsMatchIn(cell.text)
+            } ?: return null
+            val match = dateRegex.find(candidateCell.text) ?: return null
+            val parsed = DateUtils.parseFlexibleDate(match.value) ?: return null
+            return Triple(candidateCell, match, parsed)
+        }
+        val match = dateRegex.find(row.fullText) ?: return null
+        val parsed = DateUtils.parseFlexibleDate(match.value) ?: return null
+        val cell = row.cells.firstOrNull { it.text.contains(match.value) }
+        return Triple(cell, match, parsed)
     }
 
     private fun parseTransactionRow(
         row: VisualRow,
+        dateCell: TextCell?,
         dateMatch: MatchResult,
         timestamp: Long,
         layout: TableColumnLayout,
         defaultPartyName: String,
         defaultPartyPhone: String,
         defaultPartyType: PartyType,
-        ensureParty: (String, String, PartyType) -> ParsedImportParty
-    ): ParsedImportTransaction? {
+        openingBalancePaise: Long,
+        rowOrderIndex: Int
+    ): PendingPdfTransaction? {
         val text = row.fullText
         val lower = text.lowercase(Locale.US)
 
         // Extract party name & phone if this is a multi-party table row
         var rowPartyName = defaultPartyName
         var rowPartyPhone = defaultPartyPhone
-        var rowPartyType = defaultPartyType
+        var rowPartyType = layout.partyColumnType ?: defaultPartyType
+        var matchedPartyCell: TextCell? = null
 
-        if (layout.partyX != null) {
+        val partyCol = layout.partyCol
+        if (partyCol != null) {
+            val partyZoneMaxX = layout.noteCol?.startX?.minus(8f)
+                ?: minOf(layout.paymentCol?.startX ?: Float.MAX_VALUE, layout.creditCol?.startX ?: Float.MAX_VALUE).minus(8f)
             val partyCell = row.cells
-                .filter { !dateRegex.containsMatchIn(it.text) && parsePureAmountCell(it.text) == null }
-                .minByOrNull { abs(it.centerX - layout.partyX) }
-            if (partyCell != null && abs(partyCell.centerX - layout.partyX) < 120f) {
-                val cleaned = cleanPartyName(partyCell.text)
+                .filter { cell ->
+                    cell !== dateCell &&
+                        !dateRegex.matches(cell.text.trim()) &&
+                        parsePureAmountCell(cell.text) == null &&
+                        cell.x >= partyCol.startX - 25f &&
+                        cell.x < partyZoneMaxX
+                }
+                .minByOrNull { abs(it.x - partyCol.startX) }
+            if (partyCell != null && abs(partyCell.x - partyCol.startX) <= 65f) {
+                matchedPartyCell = partyCell
+                val inlinePhone = phoneRegex.find(partyCell.text)?.groupValues?.getOrNull(1)
+                if (inlinePhone != null) {
+                    rowPartyPhone = inlinePhone
+                }
+                val cleaned = cleanPartyName(partyCell.text.replace(phoneRegex, ""))
                 if (cleaned.length >= 2) rowPartyName = cleaned
             }
+        } else {
+            // Single-party statement: only override phone if explicitly found on this row
+            phoneRegex.find(text)?.groupValues?.getOrNull(1)?.let { foundPhone ->
+                rowPartyPhone = foundPhone
+            }
+            if (lower.contains("supplier")) rowPartyType = PartyType.SUPPLIER
         }
-        phoneRegex.find(text)?.groupValues?.getOrNull(1)?.let { foundPhone ->
-            rowPartyPhone = foundPhone
-        }
-        if (lower.contains("supplier")) rowPartyType = PartyType.SUPPLIER
 
-        // Identify all numeric money cells in this row (excluding the date & 10-digit phone numbers)
+        // Compute the X start of the amount column zone so numbers typed inside Notes
+        // (e.g. "100 Mistri", "₹330-phone pay") are never treated as transaction amounts
+        val amountZoneThresholdX = when {
+            layout.hasDualAmountCols -> {
+                val leftAmountAnchor = if (layout.paymentCol!!.startX <= layout.creditCol!!.startX) {
+                    layout.paymentCol
+                } else {
+                    layout.creditCol
+                }
+                val noteStart = layout.noteCol?.startX
+                if (noteStart != null && leftAmountAnchor.startX > noteStart) {
+                    // Anything clearly inside the amount half (past the midpoint between Notes start and Payment/Credit start)
+                    maxOf(noteStart + 80f, leftAmountAnchor.startX - 75f)
+                } else {
+                    leftAmountAnchor.startX - 75f
+                }
+            }
+            layout.amountCol != null -> layout.amountCol.startX - 65f
+            else -> null
+        }
+
+        // Identify all numeric money cells in the amount zone (excluding date & 10-digit phone numbers)
         val moneyCells = mutableListOf<Pair<TextCell, Long>>()
         for (cell in row.cells) {
+            if (cell === dateCell || cell === matchedPartyCell) continue
             if (dateRegex.containsMatchIn(cell.text) && cell.text.length <= 24) continue
             val digitsOnly = cell.text.filter { it.isDigit() }
             if (digitsOnly.length == 10 && !cell.text.contains(".") && !cell.text.contains(",") && !cell.text.contains("₹")) {
@@ -474,24 +829,28 @@ internal object OkCreditPdfParser {
             }
             val paise = parsePureAmountCell(cell.text)
             if (paise != null && paise != 0L) {
-                moneyCells.add(cell to paise)
+                if (amountZoneThresholdX == null || cell.endX >= amountZoneThresholdX || cell.x >= amountZoneThresholdX - 20f) {
+                    moneyCells.add(cell to paise)
+                }
             }
         }
 
         if (moneyCells.isEmpty()) return null
 
-        // Exclude trailing running-balance cell if we have >= 2 money cells and balance column is known or on the far right
+        // Only drop a trailing running-balance cell when a Balance column exists (or when layout has no dual columns)
         val candidateMoneyCells = if (moneyCells.size >= 2) {
-            if (layout.balanceX != null) {
-                val balanceCell = moneyCells.minByOrNull { abs(it.first.centerX - layout.balanceX) }
-                if (balanceCell != null && abs(balanceCell.first.centerX - layout.balanceX) < 85f) {
+            val balanceCol = layout.balanceCol
+            if (balanceCol != null) {
+                val balanceCell = moneyCells.minByOrNull { balanceCol.distanceTo(it.first) }
+                if (balanceCell != null && balanceCol.distanceTo(balanceCell.first) < 95f) {
                     moneyCells.filterNot { it === balanceCell }
                 } else {
                     moneyCells.dropLast(1)
                 }
-            } else {
-                // Standard statement format has [Amount, Running Balance] or [Payment, Credit, Balance]
+            } else if (!layout.hasDualAmountCols) {
                 moneyCells.dropLast(1)
+            } else {
+                moneyCells
             }
         } else {
             moneyCells
@@ -499,18 +858,33 @@ internal object OkCreditPdfParser {
 
         if (candidateMoneyCells.isEmpty()) return null
 
-        var txnType: TransactionType? = null
-        var amountPaise = 0L
+        val txnType: TransactionType
+        val amountPaise: Long
+        var isOkCreditPaymentColumn: Boolean? = null
 
-        // Priority 1: Use geometric X-coordinate matching against detected Credit (Gave) vs Payment (Got) columns!
+        // Priority 1: Use geometric X-coordinate matching against detected Credit vs Payment columns!
         if (layout.hasDualAmountCols) {
-            val gaveX = layout.gaveX!!
-            val gotX = layout.gotX!!
-            val chosen = candidateMoneyCells.first()
-            val distGave = abs(chosen.first.centerX - gaveX)
-            val distGot = abs(chosen.first.centerX - gotX)
-            txnType = if (distGot < distGave) TransactionType.YOU_GOT else TransactionType.YOU_GAVE
+            val creditCol = layout.creditCol!!
+            val paymentCol = layout.paymentCol!!
+            // Pick the money cell closest to either Payment or Credit column
+            val chosen = candidateMoneyCells.minBy {
+                minOf(creditCol.distanceTo(it.first), paymentCol.distanceTo(it.first))
+            }
+            val distCredit = creditCol.distanceTo(chosen.first)
+            val distPayment = paymentCol.distanceTo(chosen.first)
+            val inPaymentColumn = distPayment < distCredit
+            isOkCreditPaymentColumn = inPaymentColumn
             amountPaise = abs(chosen.second)
+
+            // CRITICAL ACCOUNTING MAPPING:
+            // - In OKCredit Customer Statements: Credit = YOU_GAVE (+receivable), Payment = YOU_GOT (-receivable).
+            // - In OKCredit Supplier Statements: Credit = YOU_GOT (-payable, you will pay supplier),
+            //                                    Payment = YOU_GAVE (+reduces payable, you paid supplier).
+            txnType = if (layout.usesOkCreditPaymentCreditLabels && rowPartyType == PartyType.SUPPLIER) {
+                if (inPaymentColumn) TransactionType.YOU_GAVE else TransactionType.YOU_GOT
+            } else {
+                if (inPaymentColumn) TransactionType.YOU_GOT else TransactionType.YOU_GAVE
+            }
         } else {
             val chosen = candidateMoneyCells.first()
             amountPaise = abs(chosen.second)
@@ -528,43 +902,104 @@ internal object OkCreditPdfParser {
 
         if (amountPaise <= 0L) return null
 
-        // Build clean description/note from non-date, non-amount, non-party cells
-        val descParts = row.cells
+        // Build clean description/note from non-date, non-amount, non-party cells.
+        // Preserve real notes like "Advance" when they live in the Notes column!
+        val noteParts = row.cells
             .filter { cell ->
-                cell.text != dateMatch.value &&
+                cell !== dateCell &&
+                    cell !== matchedPartyCell &&
+                    cell.text != dateMatch.value &&
                     !dateRegex.matches(cell.text.trim()) &&
                     moneyCells.none { it.first === cell } &&
                     !cell.text.equals(rowPartyName, ignoreCase = true)
             }
             .map { it.text.trim() }
-            .filter {
-                it.isNotBlank() &&
-                    !it.equals("due", true) &&
-                    !it.equals("adv", true) &&
-                    !it.equals("advance", true) &&
-                    !it.equals("-", true)
+            .filter { token ->
+                if (token.isBlank() || token == "-") return@filter false
+                // Only filter "due"/"adv"/"advance" if there is a balance column and this isn't in Notes
+                val isBalanceSuffix = (token.equals("due", true) || token.equals("adv", true) || token.equals("advance", true)) &&
+                    layout.balanceCol != null && layout.noteCol == null
+                !isBalanceSuffix
             }
-        val description = descParts.joinToString(" • ").take(140)
-        val method = when {
-            lower.contains("upi") || lower.contains("gpay") || lower.contains("phonepe") || lower.contains("paytm") -> PaymentMethod.UPI
-            lower.contains("bank") || lower.contains("neft") || lower.contains("imps") -> PaymentMethod.BANK_TRANSFER
-            lower.contains("cheque") || lower.contains("check") -> PaymentMethod.CHEQUE
-            lower.contains("card") -> PaymentMethod.CARD
-            else -> PaymentMethod.CASH
-        }
+            .toMutableList()
 
-        val party = ensureParty(rowPartyName, rowPartyPhone, rowPartyType)
-        return ParsedImportTransaction(
-            partyTempKey = party.tempKey,
-            partyDisplayName = party.name,
-            externalId = null,
-            type = txnType,
-            amountPaise = amountPaise,
+        return PendingPdfTransaction(
+            page = row.page,
             timestamp = timestamp,
-            description = description.ifBlank { if (txnType == TransactionType.YOU_GAVE) "Credit (PDF Import)" else "Payment (PDF Import)" },
-            note = "",
-            paymentMethod = method
+            partyName = rowPartyName,
+            partyPhone = rowPartyPhone,
+            partyType = rowPartyType,
+            txnType = txnType,
+            isOkCreditPaymentColumn = isOkCreditPaymentColumn,
+            amountPaise = amountPaise,
+            noteParts = noteParts,
+            openingBalancePaise = openingBalancePaise,
+            rowOrderIndex = rowOrderIndex
         )
+    }
+
+    /**
+     * Merges a non-dated continuation visual row directly beneath a dated transaction row:
+     * - 10-digit phone number under Customer/Supplier column attaches to `pending.partyPhone`.
+     * - Wrapped text under Notes column appends to `pending.noteParts`.
+     */
+    private fun mergeContinuationRow(
+        pending: PendingPdfTransaction,
+        row: VisualRow,
+        layout: TableColumnLayout
+    ): Boolean {
+        val partyCol = layout.partyCol
+        val noteCol = layout.noteCol
+        if (partyCol == null && noteCol == null) return false
+
+        val amountStartX = listOfNotNull(
+            layout.paymentCol?.startX,
+            layout.creditCol?.startX,
+            layout.amountCol?.startX
+        ).minOrNull() ?: Float.MAX_VALUE
+
+        var attachedAnything = false
+        for (cell in row.cells) {
+            val trimmed = cell.text.trim()
+            if (trimmed.isEmpty()) continue
+
+            // Ignore stray cells sitting strictly in the amount/balance columns on a continuation line
+            if (cell.x >= amountStartX - 25f && parsePureAmountCell(trimmed) != null) {
+                continue
+            }
+
+            // 1. Check if cell belongs to the Customer/Supplier column (typically line 2 mobile number!)
+            val inPartyZone = partyCol != null &&
+                cell.x >= partyCol.startX - 25f &&
+                (noteCol == null || cell.x < noteCol.startX - 10f)
+            if (inPartyZone) {
+                val phoneMatch = pureTenDigitPhoneRegex.find(trimmed)
+                if (phoneMatch != null) {
+                    if (pending.partyPhone.isBlank()) {
+                        pending.partyPhone = phoneMatch.groupValues[1]
+                    }
+                    attachedAnything = true
+                    continue
+                }
+                // Wrapped long party name continuation (rare)
+                val cleaned = cleanPartyName(trimmed)
+                if (cleaned.isNotBlank() && !cleaned.equals(pending.partyName, ignoreCase = true)) {
+                    pending.partyName = "${pending.partyName} $cleaned".trim().take(80)
+                    attachedAnything = true
+                    continue
+                }
+            }
+
+            // 2. Check if cell belongs to the Notes column (wrapped multi-line note like "Banana" or "₹4200-cash")
+            val inNoteZone = noteCol != null &&
+                cell.x >= noteCol.startX - 25f &&
+                cell.x < amountStartX - 20f
+            if (inNoteZone) {
+                pending.noteParts.add(trimmed)
+                attachedAnything = true
+            }
+        }
+        return attachedAnything
     }
 
     private fun parseSummaryPartyRow(
@@ -579,10 +1014,11 @@ internal object OkCreditPdfParser {
         if (isHeaderNoise(lower)) return false
 
         val phone = phoneRegex.find(text)?.groupValues?.getOrNull(1).orEmpty()
-        val partyCell = if (layout.partyX != null) {
+        val partyCol = layout.partyCol
+        val partyCell = if (partyCol != null) {
             row.cells
                 .filter { parsePureAmountCell(it.text) == null && !phoneRegex.matches(it.text.trim()) }
-                .minByOrNull { abs(it.centerX - layout.partyX) }
+                .minByOrNull { partyCol.distanceTo(it) }
         } else {
             row.cells.firstOrNull { parsePureAmountCell(it.text) == null && it.text.any(Char::isLetter) }
         } ?: return false
@@ -600,10 +1036,9 @@ internal object OkCreditPdfParser {
         }
         if (moneyCells.isEmpty()) return false
 
-        // If summary row has explicit Balance/Net column, import as openingBalancePaise;
-        // if it has both Gave & Got columns and no Net column, derive opening balance cleanly.
-        val balCell = if (layout.balanceX != null) {
-            moneyCells.minByOrNull { abs(it.first.centerX - layout.balanceX) }
+        val balCol = layout.balanceCol
+        val balCell = if (balCol != null) {
+            moneyCells.minByOrNull { balCol.distanceTo(it.first) }
         } else {
             moneyCells.last()
         }
@@ -615,18 +1050,22 @@ internal object OkCreditPdfParser {
         val signedOpening = if (isPayable) -abs(rawBal) else abs(rawBal)
 
         val party = ensureParty(name, phone, defaultPartyType, signedOpening)
-        // If total credit & payment columns are both explicitly present and opening was 0, record opening as (credit - payment)
         if (signedOpening == 0L && layout.hasDualAmountCols && moneyCells.size >= 2) {
-            val gavePaise = moneyCells.minByOrNull { abs(it.first.centerX - layout.gaveX!!) }?.second ?: 0L
-            val gotPaise = moneyCells.minByOrNull { abs(it.first.centerX - layout.gotX!!) }?.second ?: 0L
-            if (gavePaise > 0L) {
+            val creditPaise = moneyCells.minByOrNull { layout.creditCol!!.distanceTo(it.first) }?.second ?: 0L
+            val paymentPaise = moneyCells.minByOrNull { layout.paymentCol!!.distanceTo(it.first) }?.second ?: 0L
+            if (creditPaise > 0L) {
+                val creditType = if (layout.usesOkCreditPaymentCreditLabels && defaultPartyType == PartyType.SUPPLIER) {
+                    TransactionType.YOU_GOT
+                } else {
+                    TransactionType.YOU_GAVE
+                }
                 onSummaryTransaction(
                     ParsedImportTransaction(
                         partyTempKey = party.tempKey,
                         partyDisplayName = party.name,
                         externalId = null,
-                        type = TransactionType.YOU_GAVE,
-                        amountPaise = abs(gavePaise),
+                        type = creditType,
+                        amountPaise = abs(creditPaise),
                         timestamp = System.currentTimeMillis(),
                         description = "Imported Total Credit (PDF Summary)",
                         note = "",
@@ -634,14 +1073,19 @@ internal object OkCreditPdfParser {
                     )
                 )
             }
-            if (gotPaise > 0L) {
+            if (paymentPaise > 0L) {
+                val paymentType = if (layout.usesOkCreditPaymentCreditLabels && defaultPartyType == PartyType.SUPPLIER) {
+                    TransactionType.YOU_GAVE
+                } else {
+                    TransactionType.YOU_GOT
+                }
                 onSummaryTransaction(
                     ParsedImportTransaction(
                         partyTempKey = party.tempKey,
                         partyDisplayName = party.name,
                         externalId = null,
-                        type = TransactionType.YOU_GOT,
-                        amountPaise = abs(gotPaise),
+                        type = paymentType,
+                        amountPaise = abs(paymentPaise),
                         timestamp = System.currentTimeMillis(),
                         description = "Imported Total Payment (PDF Summary)",
                         note = "",
@@ -699,7 +1143,6 @@ internal object OkCreditPdfParser {
                 if (candidate.length >= 2) return candidate
             }
         }
-        // Fallback: check filename like "Ramesh_Kirana_Statement.pdf" or "OKCredit_Ramesh.pdf"
         val fromFile = displayName.substringBeforeLast('.')
             .replace(Regex("""(?i)\b(okcredit|statement|account|ledger|report|backup|pdf|customer|supplier)\b"""), "")
             .replace('_', ' ')
@@ -711,6 +1154,9 @@ internal object OkCreditPdfParser {
 
     private fun extractDocumentPartyPhone(rows: List<VisualRow>): String {
         for (r in rows.take(20)) {
+            val lower = r.fullText.lowercase(Locale.US)
+            // Never pick the business header's "Mobile: ..." as a customer phone when a labeled customer line exists
+            if (lower.startsWith("mobile:") || lower.startsWith("shop mobile")) continue
             phoneRegex.find(r.fullText)?.groupValues?.getOrNull(1)?.let { return it }
         }
         return ""
@@ -747,7 +1193,6 @@ internal object OkCreditPdfParser {
             .replace("₹", "")
             .trim()
         if (cleaned.isEmpty() || cleaned == "-" || cleaned == "--") return null
-        // Must be primarily numeric (allow optional sign, digits, commas, single decimal point)
         if (!Regex("""^[+-]?\s*\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?$|^[+-]?\s*\d+(?:\.\d{1,2})?$""").matches(cleaned)) {
             return null
         }
@@ -769,9 +1214,10 @@ internal object OkCreditPdfParser {
             lower.startsWith("closing balance") ||
             lower.contains("generated by okcredit") ||
             lower.contains("generated on") ||
-            lower.contains("page ") && lower.contains(" of ") ||
+            (lower.contains("page ") && lower.contains(" of ")) ||
             lower.contains("100% safe") ||
-            lower.contains("powered by okcredit")
+            lower == "powered by" ||
+            lower.startsWith("powered by")
     }
 
     private fun isHeaderNoise(lower: String): Boolean {

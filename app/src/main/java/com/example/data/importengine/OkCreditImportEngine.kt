@@ -198,7 +198,10 @@ class OkCreditImportEngine(
         // Canonical party merging across all selected PDFs/files
         val canonicalParties = linkedMapOf<String, ParsedImportParty>()
         val allMergedTransactions = mutableListOf<ParsedImportTransaction>()
-        val seenCrossFileTxns = hashSetOf<String>()
+        // Track max occurrence count per transaction signature across files so legitimate
+        // identical same-day rows inside a single PDF are preserved, while overlapping files
+        // containing the same rows are cleanly deduplicated.
+        val maxCrossFileCounts = hashMapOf<String, Int>()
         var crossFileSkipped = 0
         var requiresAnyPassphrase = false
         var blockingCount = 0
@@ -246,11 +249,16 @@ class OkCreditImportEngine(
                 }
             }
 
+            val countInCurrentFile = hashMapOf<String, Int>()
             for (txn in sub.transactions) {
                 val canonicalKey = localKeyToCanonical[txn.partyTempKey] ?: txn.partyTempKey
                 val canonicalParty = canonicalParties[canonicalKey]
-                val dedupeSig = "$canonicalKey|${txn.type.name}|${txn.amountPaise}|${txn.timestamp / 60_000L}|${txn.description.trim().lowercase(Locale.US)}"
-                if (seenCrossFileTxns.add(dedupeSig)) {
+                val dedupeSig = "$canonicalKey|${txn.type.name}|${txn.amountPaise}|${txn.timestamp / 60_000L}|${txn.description.trim().lowercase(Locale.US)}|${txn.referenceNumber.trim().lowercase(Locale.US)}"
+                val occurrenceInFile = (countInCurrentFile[dedupeSig] ?: 0) + 1
+                countInCurrentFile[dedupeSig] = occurrenceInFile
+                val alreadyKeptCount = maxCrossFileCounts[dedupeSig] ?: 0
+                if (occurrenceInFile > alreadyKeptCount) {
+                    maxCrossFileCounts[dedupeSig] = occurrenceInFile
                     allMergedTransactions.add(
                         txn.copy(
                             partyTempKey = canonicalKey,
@@ -1147,16 +1155,19 @@ class OkCreditImportEngine(
                     }
                 }
 
+                val consumedExistingTxnIds = hashSetOf<Long>()
                 for (t in report.transactions) {
                     val dbPartyId = tempKeyToDbPartyId[t.partyTempKey]
                         ?: continue
 
-                    val isDup = t.isDuplicateOfExistingId != null || existingTxns.any { ex ->
-                        ex.partyId == dbPartyId &&
-                            ex.type == t.type.name &&
-                            ex.amountPaise == t.amountPaise &&
-                            abs(ex.timestamp - t.timestamp) <= 60_000L
-                    }
+                    val matchedExisting = findUnconsumedMatchingTransaction(
+                        candidate = t,
+                        dbPartyId = dbPartyId,
+                        existingTxns = existingTxns,
+                        consumedIds = consumedExistingTxnIds
+                    )
+                    val isDup = (t.isDuplicateOfExistingId != null && consumedExistingTxnIds.add(t.isDuplicateOfExistingId)) ||
+                        (matchedExisting != null && consumedExistingTxnIds.add(matchedExisting.id))
 
                     if (isDup && duplicatePolicy != DuplicatePolicy.KEEP_BOTH) {
                         transactionsSkipped++
@@ -1268,19 +1279,24 @@ class OkCreditImportEngine(
             }
         }
 
+        val consumedExistingTxnIds = hashSetOf<Long>()
         val analyzedTxns = rawTransactions.map { t ->
             val matchedPartyId = tempKeyToMatchedExistingPartyId[t.partyTempKey]
-            val matchTxn = existingTxns.firstOrNull { ex ->
-                (!t.externalId.isNullOrBlank() && ex.externalSourceId == t.externalId) ||
-                    (matchedPartyId != null && ex.partyId == matchedPartyId &&
-                        ex.type == t.type.name &&
-                        ex.amountPaise == t.amountPaise &&
-                        abs(ex.timestamp - t.timestamp) <= 60_000L)
+            val matchTxn = if (matchedPartyId != null || !t.externalId.isNullOrBlank()) {
+                findUnconsumedMatchingTransaction(
+                    candidate = t,
+                    dbPartyId = matchedPartyId,
+                    existingTxns = existingTxns,
+                    consumedIds = consumedExistingTxnIds
+                )
+            } else {
+                null
             }
             if (matchTxn != null) {
+                consumedExistingTxnIds.add(matchTxn.id)
                 t.copy(
                     isDuplicateOfExistingId = matchTxn.id,
-                    duplicateReason = "Same party, type, amount & timestamp"
+                    duplicateReason = "Same party, type, amount, note & date"
                 )
             } else {
                 t
@@ -1304,6 +1320,51 @@ class OkCreditImportEngine(
             warnings = finalWarnings,
             unsupportedFields = unsupportedFields
         )
+    }
+
+    private fun findUnconsumedMatchingTransaction(
+        candidate: ParsedImportTransaction,
+        dbPartyId: Long?,
+        existingTxns: List<TransactionEntity>,
+        consumedIds: Set<Long>
+    ): TransactionEntity? {
+        if (!candidate.externalId.isNullOrBlank()) {
+            existingTxns.firstOrNull { ex ->
+                ex.id !in consumedIds && ex.externalSourceId == candidate.externalId
+            }?.let { return it }
+        }
+        if (dbPartyId == null) return null
+
+        val candDesc = candidate.description.trim().lowercase(Locale.US)
+        val candRef = candidate.referenceNumber.trim().lowercase(Locale.US)
+        val sameSlotCandidates = existingTxns.filter { ex ->
+            ex.id !in consumedIds &&
+                ex.partyId == dbPartyId &&
+                ex.type == candidate.type.name &&
+                ex.amountPaise == candidate.amountPaise &&
+                abs(ex.timestamp - candidate.timestamp) <= 60_000L
+        }
+        if (sameSlotCandidates.isEmpty()) return null
+
+        // Priority 1: Exact match on both description and referenceNumber
+        sameSlotCandidates.firstOrNull { ex ->
+            ex.description.trim().lowercase(Locale.US) == candDesc &&
+                ex.referenceNumber.trim().lowercase(Locale.US) == candRef
+        }?.let { return it }
+
+        // Priority 2: Match on description alone
+        if (candDesc.isNotEmpty()) {
+            sameSlotCandidates.firstOrNull { ex ->
+                ex.description.trim().lowercase(Locale.US) == candDesc
+            }?.let { return it }
+        }
+
+        // Priority 3: Fallback only if either side has a generic/blank description
+        val genericLabels = setOf("", "credit (pdf import)", "payment (pdf import)")
+        return sameSlotCandidates.firstOrNull { ex ->
+            val exDesc = ex.description.trim().lowercase(Locale.US)
+            exDesc in genericLabels || candDesc in genericLabels
+        }
     }
 
     private fun parseFlexibleJsonArray(

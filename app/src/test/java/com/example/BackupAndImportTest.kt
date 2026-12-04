@@ -226,9 +226,9 @@ class BackupAndImportTest {
                 listOf(40f to "14 Jan 2025", 170f to "UPI Received", 290f to "500.00", 490f to "1000.00"),
                 // New credit entry for Mohan in PDF 2
                 listOf(40f to "18 Jan 2025", 170f to "Sugar Bag", 390f to "250.50", 490f to "1250.50"),
-                // Supplier section in same PDF
+                // Supplier section in same PDF (in OKCredit Supplier Statements, Credit column = payable to supplier)
                 listOf(40f to "Supplier: Bharat Agro Wholesale (9822334455)"),
-                listOf(40f to "20 Jan 2025", 170f to "Stock Bill", 290f to "800.00", 490f to "800.00")
+                listOf(40f to "20 Jan 2025", 170f to "Stock Bill", 390f to "800.00", 490f to "800.00")
             )
         )
 
@@ -276,6 +276,151 @@ class BackupAndImportTest {
         assertNotNull(decoded)
         assertEquals("sharmakiranas@okaxis", decoded!!.upiId)
         assertEquals("Sharma Kirana", decoded.merchantName)
+    }
+
+    @Test
+    fun `real OKCredit Customer and Supplier Account Statement PDFs parse with 100 percent exact counts and paisa totals`() = runBlocking {
+        PDFBoxResourceLoader.init(context)
+
+        val customerPdf = resolveWorkspaceFile(
+            "public/assets/aistudio/OkCredit_CustomerAccountStatement_02_Dec_1926_02_Dec_2026_d7d98e72.pdf"
+        )
+        val supplierPdf = resolveWorkspaceFile(
+            "public/assets/aistudio/OkCredit_SupplierAccountStatement_02_Dec_1926_02_Dec_2026_762fbbfc.pdf"
+        )
+        assertTrue("Expected real Customer PDF at ${customerPdf.absolutePath}", customerPdf.exists())
+        assertTrue("Expected real Supplier PDF at ${supplierPdf.absolutePath}", supplierPdf.exists())
+
+        // 1. Inspect Customer Account Statement PDF alone
+        val custReport = importEngine.inspectFile(customerPdf, "OkCredit_CustomerAccountStatement.pdf")
+        assertTrue("Customer PDF should be importable: ${custReport.blockingErrorExplanation}", custReport.canImport)
+        assertEquals("Expected 6 unique customers", 6, custReport.parties.size)
+        assertTrue(custReport.parties.all { it.type == PartyType.CUSTOMER })
+        assertEquals("Expected 175 customer transactions", 175, custReport.transactions.size)
+
+        val custPayments = custReport.transactions.filter { it.type == TransactionType.YOU_GOT }
+        val custCredits = custReport.transactions.filter { it.type == TransactionType.YOU_GAVE }
+        assertEquals("Expected 41 customer payments", 41, custPayments.size)
+        assertEquals("Expected 134 customer credits", 134, custCredits.size)
+        assertEquals("Expected ₹2,50,685.00 customer payments", 25_068_500L, custPayments.sumOf { it.amountPaise })
+        assertEquals("Expected ₹3,18,730.00 customer credits", 31_873_000L, custCredits.sumOf { it.amountPaise })
+        assertEquals(
+            "Expected +₹68,045.00 customer net receivable",
+            6_804_500L,
+            custCredits.sumOf { it.amountPaise } - custPayments.sumOf { it.amountPaise }
+        )
+        assertTrue("Expected PDF totals verified badge", custReport.detectedCategories.contains("PDF Totals Verified"))
+
+        // Verify line-2 phone attachment & zero shop-phone leak (shop phone is 9899167149)
+        val chetan = custReport.parties.first { it.name.equals("Chetan bhaiya", ignoreCase = true) }
+        assertEquals("8595827214", chetan.phone)
+        val chori = custReport.parties.first { it.name.equals("Chori Chakari", ignoreCase = true) }
+        assertEquals("9711545648", chori.phone)
+        val geeta = custReport.parties.first { it.name.equals("Geeta Bua", ignoreCase = true) }
+        assertEquals("7703834910", geeta.phone)
+        val tiles = custReport.parties.first { it.name.equals("tiles wala bhaiya", ignoreCase = true) }
+        assertEquals("Parties without phone must NOT inherit shop owner phone", "", tiles.phone)
+        val imran = custReport.parties.first { it.name.equals("Imran furniture", ignoreCase = true) }
+        assertEquals("", imran.phone)
+        val myLife = custReport.parties.first { it.name.equals("My Life", ignoreCase = true) }
+        assertEquals("", myLife.phone)
+
+        // Verify multi-line wrapped note, bill reference extraction, and preserved "Advance" note
+        assertTrue(custReport.transactions.any { it.description.contains("1 August Adjusted for Banana", ignoreCase = true) && it.amountPaise == 8_000L })
+        assertTrue(custReport.transactions.any { it.referenceNumber == "BILL-57" && it.amountPaise == 5_000L })
+        assertTrue(custReport.transactions.any { it.description.equals("Advance", ignoreCase = true) && it.amountPaise == 500_000L })
+
+        // 2. Inspect Supplier Account Statement PDF alone
+        val suppReport = importEngine.inspectFile(supplierPdf, "OkCredit_SupplierAccountStatement.pdf")
+        assertTrue("Supplier PDF should be importable: ${suppReport.blockingErrorExplanation}", suppReport.canImport)
+        assertEquals("Expected 2 unique suppliers", 2, suppReport.parties.size)
+        assertTrue(suppReport.parties.all { it.type == PartyType.SUPPLIER })
+        assertEquals("Expected 224 supplier transactions", 224, suppReport.transactions.size)
+
+        // For Supplier statements: Payment = YOU_GAVE (+), Credit = YOU_GOT (-) -> Net = -₹1,26,623.00 payable
+        val suppPayments = suppReport.transactions.filter { it.type == TransactionType.YOU_GAVE }
+        val suppCredits = suppReport.transactions.filter { it.type == TransactionType.YOU_GOT }
+        assertEquals("Expected 108 supplier payments", 108, suppPayments.size)
+        assertEquals("Expected 116 supplier credits", 116, suppCredits.size)
+        assertEquals("Expected ₹9,60,611.00 supplier payments", 96_061_100L, suppPayments.sumOf { it.amountPaise })
+        assertEquals("Expected ₹10,87,234.00 supplier credits", 108_723_400L, suppCredits.sumOf { it.amountPaise })
+        assertEquals(
+            "Expected -₹1,26,623.00 supplier net payable",
+            -12_662_300L,
+            suppPayments.sumOf { it.amountPaise } - suppCredits.sumOf { it.amountPaise }
+        )
+        assertTrue("Expected PDF totals verified badge", suppReport.detectedCategories.contains("PDF Totals Verified"))
+
+        val mummy = suppReport.parties.first { it.name.equals("Mummy", ignoreCase = true) }
+        assertEquals("9899197149", mummy.phone)
+        val sardu = suppReport.parties.first { it.name.equals("Sardu Bhai", ignoreCase = true) }
+        assertEquals("9599102076", sardu.phone)
+
+        // Verify multi-line note containing ₹ currency signs did not corrupt amount parsing
+        assertTrue(
+            suppReport.transactions.any {
+                it.description.contains("330-phone pay", ignoreCase = true) &&
+                    it.description.contains("4200-cash", ignoreCase = true) &&
+                    it.amountPaise == 453_000L &&
+                    it.paymentMethod == PaymentMethod.UPI
+            }
+        )
+
+        // 3. Multi-PDF batch import of BOTH PDFs together
+        val batchReport = importEngine.inspectMultipleFiles(
+            listOf(
+                customerPdf to "OkCredit_CustomerAccountStatement.pdf",
+                supplierPdf to "OkCredit_SupplierAccountStatement.pdf"
+            )
+        )
+        assertEquals(DetectedBackupFormat.MULTI_FILE_BATCH, batchReport.detectedFormat)
+        assertTrue(batchReport.canImport)
+        assertEquals("Expected 8 combined parties (6 customers + 2 suppliers)", 8, batchReport.parties.size)
+        assertEquals("Expected 399 combined transactions (175 + 224)", 399, batchReport.transactions.size)
+
+        val summary = importEngine.executeImport(batchReport, DuplicatePolicy.SKIP_DUPLICATES)
+        assertTrue(summary.success)
+        assertTrue(summary.balanceVerified)
+        assertEquals(8, summary.partiesImported)
+        assertEquals(399, summary.transactionsImported)
+        assertEquals(0, summary.transactionsSkipped)
+        // Combined net delta: +6,804,500 (receivable) - 12,662,300 (payable) = -5,857,800 paise
+        assertEquals(-5_857_800L, summary.verifiedNetBalanceDeltaPaise)
+
+        // Verify Room ledger dashboard sums match OKCredit statements to the exact paisa
+        val storedParties = repository.observeActiveParties().first()
+        val totalCustomerNet = storedParties
+            .filter { it.party.type == PartyType.CUSTOMER.name }
+            .sumOf { it.netBalancePaise }
+        val totalSupplierNet = storedParties
+            .filter { it.party.type == PartyType.SUPPLIER.name }
+            .sumOf { it.netBalancePaise }
+        assertEquals(6_804_500L, totalCustomerNet)
+        assertEquals(-12_662_300L, totalSupplierNet)
+
+        // 4. Re-importing BOTH PDFs again with SKIP_DUPLICATES must detect and skip all 399 transactions cleanly
+        val reimportReport = importEngine.inspectMultipleFiles(
+            listOf(
+                customerPdf to "OkCredit_CustomerAccountStatement.pdf",
+                supplierPdf to "OkCredit_SupplierAccountStatement.pdf"
+            )
+        )
+        assertEquals(8, reimportReport.duplicatePartyCount)
+        assertEquals(399, reimportReport.duplicateTransactionCount)
+
+        val reimportSummary = importEngine.executeImport(reimportReport, DuplicatePolicy.SKIP_DUPLICATES)
+        assertTrue(reimportSummary.success)
+        assertEquals(0, reimportSummary.partiesImported)
+        assertEquals(0, reimportSummary.transactionsImported)
+        assertEquals(399, reimportSummary.transactionsSkipped)
+    }
+
+    private fun resolveWorkspaceFile(relativePath: String): File {
+        val direct = File(relativePath)
+        if (direct.exists()) return direct
+        val parentRelative = File("..", relativePath)
+        if (parentRelative.exists()) return parentRelative
+        return direct
     }
 
     private fun createPositionedLedgerPdf(file: File, lines: List<List<Pair<Float, String>>>) {

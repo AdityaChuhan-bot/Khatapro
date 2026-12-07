@@ -1,9 +1,17 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,7 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -47,11 +57,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.ui.theme.KhataMotion
 import com.example.ui.theme.KhataNumericTypography
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.pressScale
 import com.example.util.DateUtils
+import com.example.util.MoneyUtils
 import java.io.File
+import kotlin.math.roundToLong
 
 /**
  * Clean, GPU-friendly card with hairline border highlight and smooth Material ripple feedback.
@@ -65,17 +83,20 @@ fun GlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val khataColors = LocalKhataColors.current
-    val shape = RoundedCornerShape(cornerRadius)
-    val border = BorderStroke(1.dp, khataColors.glassBorder)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val border = remember(khataColors.glassBorder) { BorderStroke(1.dp, khataColors.glassBorder) }
+    val elevation = if (khataColors.isDark) 0.dp else 1.dp
     if (onClick != null) {
+        val interactionSource = remember { MutableInteractionSource() }
         Surface(
             onClick = onClick,
-            modifier = modifier,
+            interactionSource = interactionSource,
+            modifier = modifier.pressScale(interactionSource),
             shape = shape,
             color = khataColors.glassSurface,
             border = border,
             tonalElevation = 0.dp,
-            shadowElevation = if (khataColors.isDark) 0.dp else 1.dp
+            shadowElevation = elevation
         ) {
             Column(modifier = Modifier.padding(16.dp), content = content)
         }
@@ -86,7 +107,7 @@ fun GlassCard(
             color = khataColors.glassSurface,
             border = border,
             tonalElevation = 0.dp,
-            shadowElevation = if (khataColors.isDark) 0.dp else 1.dp
+            shadowElevation = elevation
         ) {
             Column(modifier = Modifier.padding(16.dp), content = content)
         }
@@ -94,7 +115,44 @@ fun GlassCard(
 }
 
 /**
- * Layered Gradient Hero Card for Net Business Summary and Account Balance.
+ * Smoothly interpolates rupee balances using M3 Emphasized easing whenever the amount changes,
+ * with an optional gentle first-load count glide for hero balances.
+ */
+@Composable
+fun AnimatedRupeeText(
+    paise: Long,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    showSign: Boolean = false,
+    maxLines: Int = 1,
+    animateOnFirstLoad: Boolean = false
+) {
+    val startVal = remember { if (animateOnFirstLoad && paise != 0L) (paise * 0.72f) else paise.toFloat() }
+    val animatedPaise = remember { Animatable(startVal) }
+    LaunchedEffect(paise) {
+        if (animatedPaise.value.roundToLong() != paise) {
+            animatedPaise.animateTo(
+                targetValue = paise.toFloat(),
+                animationSpec = tween(
+                    durationMillis = KhataMotion.DURATION_AMOUNT_MS,
+                    easing = KhataMotion.EmphasizedDecelerate
+                )
+            )
+        }
+    }
+    Text(
+        text = MoneyUtils.formatRupees(animatedPaise.value.roundToLong(), showSign = showSign),
+        style = style,
+        color = color,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+    )
+}
+
+/**
+ * Layered Gradient Hero Card with subtle GPU-drawn living ambient sheen (zero recomposition overhead).
  */
 @Composable
 fun HeroGlassCard(
@@ -102,12 +160,23 @@ fun HeroGlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val khataColors = LocalKhataColors.current
-    val shape = RoundedCornerShape(24.dp)
+    val shape = remember { RoundedCornerShape(24.dp) }
     val borderColor = if (khataColors.isDark) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+        khataColors.glassBorder.copy(alpha = 0.9f)
     } else {
-        Color.White.copy(alpha = 0.16f)
+        Color.White.copy(alpha = 0.22f)
     }
+    val infiniteTransition = rememberInfiniteTransition(label = "heroAmbient")
+    val orbPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5600, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "heroOrbPhase"
+    )
+    val glowAccent = if (khataColors.isDark) khataColors.receivable else khataColors.goldAccent
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -121,6 +190,22 @@ fun HeroGlassCard(
                     colors = listOf(khataColors.heroStart, khataColors.heroEnd)
                 )
             )
+            .drawBehind {
+                val centerX = size.width * (0.25f + 0.55f * orbPhase)
+                val centerY = size.height * (0.15f + 0.25f * (1f - orbPhase))
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            glowAccent.copy(alpha = if (khataColors.isDark) 0.22f else 0.16f),
+                            Color.Transparent
+                        ),
+                        center = Offset(centerX, centerY),
+                        radius = size.maxDimension * 0.65f
+                    ),
+                    radius = size.maxDimension * 0.65f,
+                    center = Offset(centerX, centerY)
+                )
+            }
             .border(BorderStroke(1.dp, borderColor), shape)
             .padding(20.dp)
     ) {
@@ -154,6 +239,7 @@ fun PartyAvatar(
         MaterialTheme.colorScheme.onPrimaryContainer
     }
 
+    val context = LocalContext.current
     val file = remember(imagePath) { imagePath?.let { File(it) }?.takeIf { it.exists() } }
 
     Box(
@@ -164,8 +250,14 @@ fun PartyAvatar(
         contentAlignment = Alignment.Center
     ) {
         if (file != null) {
+            val imageRequest = remember(file) {
+                ImageRequest.Builder(context)
+                    .data(file)
+                    .crossfade(200)
+                    .build()
+            }
             AsyncImage(
-                model = file,
+                model = imageRequest,
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(size).clip(CircleShape)

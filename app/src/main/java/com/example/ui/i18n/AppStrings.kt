@@ -21,6 +21,7 @@ data class KhataStrings(
     val navTransactions: String,
     val navReports: String,
     val navSettings: String,
+    val navMore: String,
     val youGave: String,
     val youGot: String,
     val youWillGet: String,
@@ -70,13 +71,14 @@ data class KhataStrings(
 
 fun stringsFor(language: AppLanguage): KhataStrings = when (language) {
     AppLanguage.ENGLISH -> KhataStrings(
-        appName = "KhataPro",
+        appName = "Khata Pro",
         tagline = "Your Business. Your Ledger. Your Data.",
         navHome = "Home",
         navCustomers = "Customers",
         navTransactions = "Transactions",
         navReports = "Reports",
         navSettings = "Settings",
+        navMore = "More",
         youGave = "You Gave",
         youGot = "You Got",
         youWillGet = "You'll Get",
@@ -125,13 +127,14 @@ fun stringsFor(language: AppLanguage): KhataStrings = when (language) {
     )
 
     AppLanguage.HINDI -> KhataStrings(
-        appName = "KhataPro",
+        appName = "Khata Pro",
         tagline = "आपका व्यापार। आपका खाता। आपका डेटा।",
         navHome = "होम",
         navCustomers = "ग्राहक",
         navTransactions = "लेन-देन",
         navReports = "रिपोर्ट",
         navSettings = "सेटिंग्स",
+        navMore = "अधिक",
         youGave = "आपने दिए",
         youGot = "आपको मिले",
         youWillGet = "लेना है",
@@ -180,13 +183,14 @@ fun stringsFor(language: AppLanguage): KhataStrings = when (language) {
     )
 
     AppLanguage.HINGLISH -> KhataStrings(
-        appName = "KhataPro",
+        appName = "Khata Pro",
         tagline = "Aapka Business. Aapka Khata. Aapka Data.",
         navHome = "Home",
         navCustomers = "Customers",
         navTransactions = "Hisab",
         navReports = "Reports",
         navSettings = "Settings",
+        navMore = "More",
         youGave = "Aapne Diye",
         youGot = "Aapko Mile",
         youWillGet = "Lena Hai",

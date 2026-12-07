@@ -133,6 +133,8 @@ fun TransactionEditorDialog(
     var pendingSaveAfterSmsPermission by remember { mutableStateOf<Boolean?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var duplicateWarning by remember { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     var showAuditLogs by remember { mutableStateOf(false) }
     var showCalculatorBar by remember { mutableStateOf(false) }
     val evaluatedCalcValue = remember(amountStr) {
@@ -180,6 +182,7 @@ fun TransactionEditorDialog(
     }
 
     fun executeSave(allowDuplicateOverride: Boolean, attemptDirectSms: Boolean) {
+        if (isSaving) return
         val partyId = selectedPartyId
         if (partyId == null) {
             errorMsg = "Please select a customer or supplier first."
@@ -219,7 +222,9 @@ fun TransactionEditorDialog(
             attachmentPath = attachmentPath
         )
 
+        isSaving = true
         viewModel.saveTransaction(entity, allowDuplicateOverride) { result ->
+            isSaving = false
             when (result) {
                 is SaveTransactionResult.Success -> {
                     duplicateWarning = null
@@ -453,7 +458,10 @@ fun TransactionEditorDialog(
                     }
                 }
 
-                // YOU GAVE / YOU GOT Selector
+                // YOU GAVE / YOU GOT Selector (context-aware for Customer vs Supplier)
+                val isSupplierSelected = selectedPartySummary?.party?.type == "SUPPLIER"
+                val gaveLabel = if (isSupplierSelected) "Pay Supplier" else strings.youGave
+                val gotLabel = if (isSupplierSelected) "Credit / Bill" else strings.youGot
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = txnType == TransactionType.YOU_GAVE,
@@ -464,7 +472,7 @@ fun TransactionEditorDialog(
                             activeContentColor = khataColors.payable
                         ),
                         modifier = Modifier.testTag("txn_type_you_gave")
-                    ) { Text(strings.youGave) }
+                    ) { Text(gaveLabel) }
                     SegmentedButton(
                         selected = txnType == TransactionType.YOU_GOT,
                         onClick = { txnType = TransactionType.YOU_GOT },
@@ -474,7 +482,7 @@ fun TransactionEditorDialog(
                             activeContentColor = khataColors.receivable
                         ),
                         modifier = Modifier.testTag("txn_type_you_got")
-                    ) { Text(strings.youGot) }
+                    ) { Text(gotLabel) }
                 }
 
                 OutlinedTextField(
@@ -771,10 +779,7 @@ fun TransactionEditorDialog(
 
                 if (editingTransactionId != null) {
                     OutlinedButton(
-                        onClick = {
-                            viewModel.deleteTransactionWithUndo(editingTransactionId)
-                            onDismiss()
-                        },
+                        onClick = { showDeleteConfirm = true },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -782,7 +787,7 @@ fun TransactionEditorDialog(
                     ) {
                         Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Delete Entry (Undoable)")
+                        Text("Delete Entry")
                     }
                 }
 
@@ -794,10 +799,11 @@ fun TransactionEditorDialog(
         confirmButton = {
             if (activeParties.isNotEmpty()) {
                 Button(
+                    enabled = !isSaving,
                     onClick = { submit(allowDuplicateOverride = false) },
                     modifier = Modifier.testTag("save_txn_confirm_button")
                 ) {
-                    Text(strings.save)
+                    Text(if (isSaving) "Saving..." else strings.save)
                 }
             }
         },
@@ -806,13 +812,42 @@ fun TransactionEditorDialog(
         }
     )
 
+    if (showDeleteConfirm && editingTransactionId != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete Transaction?") },
+            text = {
+                Text("This will remove the entry and immediately recalculate the account balance. You can still tap Undo in the confirmation banner right after deleting.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        viewModel.deleteTransactionWithUndo(editingTransactionId)
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_txn_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text(strings.cancel) }
+            }
+        )
+    }
+
     if (duplicateWarning != null) {
         AlertDialog(
             onDismissRequest = { duplicateWarning = null },
             title = { Text("Possible Duplicate Entry") },
             text = { Text(duplicateWarning!!) },
             confirmButton = {
-                Button(onClick = { submit(allowDuplicateOverride = true) }) {
+                Button(
+                    enabled = !isSaving,
+                    onClick = { submit(allowDuplicateOverride = true) }
+                ) {
                     Text("Save Anyway")
                 }
             },

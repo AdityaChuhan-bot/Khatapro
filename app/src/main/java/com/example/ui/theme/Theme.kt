@@ -54,58 +54,68 @@ val LocalKhataColors = staticCompositionLocalOf {
     )
 }
 
-private val LightColors = lightColorScheme(
+internal val MidnightEmeraldLightColors = lightColorScheme(
     primary = EmeraldPrimary,
     onPrimary = Color.White,
     primaryContainer = EmeraldContainerLight,
     onPrimaryContainer = EmeraldDeep,
-    secondary = GoldAccent,
-    onSecondary = Color.White,
-    secondaryContainer = GoldContainerLight,
-    onSecondaryContainer = Color(0xFF422C08),
+    secondary = LightSecondary,
+    onSecondary = LightOnSurface,
+    secondaryContainer = LightSecondaryContainer,
+    onSecondaryContainer = LightOnSurface,
+    tertiary = GoldAccent,
+    onTertiary = Color.White,
+    tertiaryContainer = GoldContainerLight,
+    onTertiaryContainer = Color(0xFF47371A),
     background = LightBackground,
     onBackground = LightOnSurface,
     surface = LightSurface,
     onSurface = LightOnSurface,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightOnSurfaceMuted,
-    surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF8FAFC),
-    surfaceContainer = Color(0xFFF1F5F9),
-    surfaceContainerHigh = Color(0xFFE9EEF5),
-    surfaceContainerHighest = Color(0xFFE2E8F0),
-    outline = Color(0xFFCBD5E1),
-    outlineVariant = Color(0xFFE2E8F0),
+    surfaceContainerLowest = LightSurface,
+    surfaceContainerLow = Color(0xFFF4F6F3),
+    surfaceContainer = LightSurfaceVariant,
+    surfaceContainerHigh = Color(0xFFE7EDE9),
+    surfaceContainerHighest = Color(0xFFDFE7E2),
+    outline = LightBorder,
+    outlineVariant = LightBorder,
     error = PayableRedLight,
-    errorContainer = PayableRedContainerLight
+    onError = Color.White,
+    errorContainer = PayableRedContainerLight,
+    onErrorContainer = Color(0xFF5E1B1B)
 )
 
-private val DarkColors = darkColorScheme(
+internal val MidnightEmeraldDarkColors = darkColorScheme(
     primary = DarkPrimary,
     onPrimary = DarkOnPrimary,
     primaryContainer = DarkPrimaryContainer,
     onPrimaryContainer = DarkOnPrimaryContainer,
-    secondary = GoldAccentDark,
-    onSecondary = Color(0xFF1F1606),
-    secondaryContainer = GoldContainerDark,
-    onSecondaryContainer = GoldOnContainerDark,
+    secondary = DarkSecondary,
+    onSecondary = Color(0xFF0E2119),
+    secondaryContainer = DarkSecondaryContainer,
+    onSecondaryContainer = DarkOnSecondaryContainer,
+    tertiary = GoldAccentDark,
+    onTertiary = Color(0xFF2B210E),
+    tertiaryContainer = GoldContainerDark,
+    onTertiaryContainer = GoldOnContainerDark,
     background = DarkBackground,
     onBackground = DarkOnSurface,
     surface = DarkSurface,
     onSurface = DarkOnSurface,
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = DarkOnSurfaceMuted,
-    surfaceContainerLowest = Color(0xFF07080B),
-    surfaceContainerLow = Color(0xFF101218),
-    surfaceContainer = Color(0xFF141720),
-    surfaceContainerHigh = Color(0xFF1B1F2B),
-    surfaceContainerHighest = Color(0xFF232837),
-    outline = Color(0xFF333A4D),
-    outlineVariant = Color(0xFF222736),
+    surfaceContainerLowest = Color(0xFF0C120F),
+    surfaceContainerLow = DarkSurface,
+    surfaceContainer = Color(0xFF1B2722),
+    surfaceContainerHigh = DarkSurfaceVariant,
+    surfaceContainerHighest = Color(0xFF27352E),
+    outline = DarkBorder,
+    outlineVariant = DarkBorder,
     error = PayableRedDark,
-    onError = Color(0xFF2B060B),
+    onError = Color(0xFF330C0E),
     errorContainer = PayableRedContainerDark,
-    onErrorContainer = Color(0xFFFFD6DB)
+    onErrorContainer = Color(0xFFFFD6D6)
 )
 
 private val KhataShapes = Shapes(
@@ -176,7 +186,7 @@ fun KhataProTheme(
         LocalKhataStrings provides stringsFor(language)
     ) {
         MaterialTheme(
-            colorScheme = if (isDark) DarkColors else LightColors,
+            colorScheme = if (isDark) MidnightEmeraldDarkColors else MidnightEmeraldLightColors,
             typography = Typography,
             shapes = KhataShapes,
             content = content

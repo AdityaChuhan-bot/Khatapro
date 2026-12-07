@@ -1,5 +1,5 @@
 {
-  "name": "KhataPro",
+  "name": "Khata Pro",
   "description": "Your Business. Your Ledger. Your Data. Offline-first, ad-free Indian business ledger with OKCredit backup import, billing, inventory, UPI QR, and PDF statements.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

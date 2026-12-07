@@ -3,10 +3,12 @@ package com.example.ui.screens
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,8 +34,11 @@ import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Receipt
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
@@ -42,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +61,7 @@ import com.example.data.local.AppSettings
 import com.example.data.local.entity.PaymentMethod
 import com.example.data.local.entity.TransactionType
 import com.example.data.repository.DashboardSummary
+import com.example.ui.components.AnimatedRupeeText
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassCard
 import com.example.ui.components.HeroGlassCard
@@ -63,8 +70,11 @@ import com.example.ui.components.PartyAvatar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.i18n.LocalKhataStrings
+import com.example.ui.theme.KhataMotion
 import com.example.ui.theme.KhataNumericTypography
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.pressScale
+import com.example.ui.theme.staggeredReveal
 import com.example.util.DateUtils
 import com.example.util.MoneyUtils
 import kotlin.math.abs
@@ -76,6 +86,10 @@ fun DashboardScreen(
     lowStockCount: Int,
     onOpenParty: (Long) -> Unit,
     onOpenTransaction: (Long) -> Unit,
+    onQuickAddCustomer: () -> Unit,
+    onQuickAddSupplier: () -> Unit,
+    onQuickGiveCredit: () -> Unit,
+    onQuickReceivePayment: () -> Unit,
     onOpenCashbook: () -> Unit,
     onOpenBusinessCard: () -> Unit,
     onOpenReminders: () -> Unit,
@@ -96,12 +110,14 @@ fun DashboardScreen(
             .fillMaxSize()
             .testTag("dashboard_screen"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Brand & Business Header
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredReveal(0),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -125,18 +141,25 @@ fun DashboardScreen(
                         Text(
                             text = strings.zeroAdsBanner,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+                Spacer(Modifier.width(8.dp))
+                val upiInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = onOpenUpiQr,
+                    interactionSource = upiInteraction,
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.testTag("dashboard_upi_button")
+                    modifier = Modifier
+                        .pressScale(upiInteraction, pressedScale = 0.96f)
+                        .testTag("dashboard_upi_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -156,9 +179,13 @@ fun DashboardScreen(
             }
         }
 
-        // Hero Net Ledger Position Card
+        // Hero Net Ledger Position Card — Total Money to Receive & Total Money to Pay
         item {
-            HeroGlassCard(modifier = Modifier.testTag("dashboard_hero_card")) {
+            HeroGlassCard(
+                modifier = Modifier
+                    .staggeredReveal(1)
+                    .testTag("dashboard_hero_card")
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -167,7 +194,7 @@ fun DashboardScreen(
                     Text(
                         text = strings.netBalance,
                         style = MaterialTheme.typography.labelLarge,
-                        color = Color.White.copy(alpha = 0.8f)
+                        color = Color.White.copy(alpha = 0.84f)
                     )
                     StatusPill(
                         text = "${summary.totalActiveCustomers} Cust • ${summary.totalActiveSuppliers} Supp",
@@ -176,10 +203,12 @@ fun DashboardScreen(
                     )
                 }
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    text = MoneyUtils.formatRupees(summary.netPositionPaise, showSign = true),
+                AnimatedRupeeText(
+                    paise = summary.netPositionPaise,
                     style = KhataNumericTypography.heroAmount,
-                    color = Color.White
+                    color = Color.White,
+                    showSign = true,
+                    animateOnFirstLoad = true
                 )
                 Text(
                     text = when {
@@ -188,37 +217,42 @@ fun DashboardScreen(
                         else -> "All accounts balanced"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.72f)
+                    color = Color.White.copy(alpha = 0.76f)
                 )
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White.copy(alpha = 0.10f))
+                        .background(Color.White.copy(alpha = 0.11f))
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(onClick = onOpenCustomersTab)
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.ArrowDownward,
-                                contentDescription = strings.receivables,
-                                tint = Color(0xFF6EE7B7),
+                                contentDescription = "Total money to receive",
+                                tint = Color(0xFF40C995),
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = strings.receivables,
+                                text = "To Receive",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.78f)
+                                color = Color.White.copy(alpha = 0.80f)
                             )
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = MoneyUtils.formatRupees(summary.totalReceivablesPaise),
+                        AnimatedRupeeText(
+                            paise = summary.totalReceivablesPaise,
                             style = KhataNumericTypography.cardAmount,
-                            color = Color(0xFF6EE7B7)
+                            color = Color(0xFF66E2B1),
+                            animateOnFirstLoad = true
                         )
                     }
                     Box(
@@ -228,70 +262,245 @@ fun DashboardScreen(
                             .background(Color.White.copy(alpha = 0.18f))
                     )
                     Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(onClick = onOpenSuppliersTab)
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.ArrowUpward,
-                                contentDescription = strings.payables,
-                                tint = Color(0xFFFCA5A5),
+                                contentDescription = "Total money to pay",
+                                tint = Color(0xFFF07878),
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = strings.payables,
+                                text = "To Pay",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.78f)
+                                color = Color.White.copy(alpha = 0.80f)
                             )
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = MoneyUtils.formatRupees(summary.totalPayablesPaise),
+                        AnimatedRupeeText(
+                            paise = summary.totalPayablesPaise,
                             style = KhataNumericTypography.cardAmount,
-                            color = Color(0xFFFCA5A5)
+                            color = Color(0xFFF69999),
+                            animateOnFirstLoad = true
                         )
                     }
                 }
             }
         }
 
-        // Quick Actions Horizontal Strip (Import OKCredit moved to Settings to keep Home clean)
+        // Core Quick Actions: Add Customer, Add Supplier, Give Credit, Receive Payment
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredReveal(2),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PrimaryQuickActionTile(
+                        icon = Icons.Default.ArrowUpward,
+                        title = "Give Credit",
+                        subtitle = "Money given / Udhar",
+                        accentColor = khataColors.payable,
+                        containerColor = khataColors.payableContainer,
+                        testTag = "quick_give_credit",
+                        onClick = onQuickGiveCredit,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PrimaryQuickActionTile(
+                        icon = Icons.Default.ArrowDownward,
+                        title = "Receive Payment",
+                        subtitle = "Money collected",
+                        accentColor = khataColors.receivable,
+                        containerColor = khataColors.receivableContainer,
+                        testTag = "quick_receive_payment",
+                        onClick = onQuickReceivePayment,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PrimaryQuickActionTile(
+                        icon = Icons.Outlined.PersonAdd,
+                        title = strings.addCustomer,
+                        subtitle = "New customer khata",
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        testTag = "quick_add_customer",
+                        onClick = onQuickAddCustomer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PrimaryQuickActionTile(
+                        icon = Icons.Outlined.Storefront,
+                        title = strings.addSupplier,
+                        subtitle = "New supplier khata",
+                        accentColor = khataColors.goldAccent,
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        testTag = "quick_add_supplier",
+                        onClick = onQuickAddSupplier,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Today's Activity Card: Today's Transactions, Money Received Today, Money Paid Today
+        item {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredReveal(3)
+                    .testTag("dashboard_today_card"),
+                cornerRadius = 18.dp,
+                onClick = onOpenTransactions
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Today,
+                                contentDescription = strings.todaySummary,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Today's Activity",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    StatusPill(
+                        text = "${summary.todayTransactionCount} txn${if (summary.todayTransactionCount == 1) "" else "s"} today",
+                        color = MaterialTheme.colorScheme.primary,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(khataColors.receivableContainer)
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Received Today",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = khataColors.receivable
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        AnimatedRupeeText(
+                            paise = summary.todayReceivedPaise,
+                            style = KhataNumericTypography.cardAmount,
+                            color = khataColors.receivable
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(khataColors.payableContainer)
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Paid / Given Today",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = khataColors.payable
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        AnimatedRupeeText(
+                            paise = summary.todayGivenPaise,
+                            style = KhataNumericTypography.cardAmount,
+                            color = khataColors.payable
+                        )
+                    }
+                }
+            }
+        }
+
+        // Monthly Summary & Secondary Business Tools Strip
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .staggeredReveal(4),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                QuickActionChip(
-                    icon = Icons.Outlined.AccountBalanceWallet,
-                    label = "Cashbook",
-                    highlight = true,
-                    testTag = "quick_cashbook",
-                    onClick = onOpenCashbook
+                MetricPillCard(
+                    label = strings.monthlyCollection,
+                    amountText = MoneyUtils.formatRupees(summary.monthlyReceivedPaise),
+                    accentColor = khataColors.receivable,
+                    containerColor = khataColors.receivableContainer,
+                    icon = Icons.Default.ArrowDownward,
+                    subtitle = "Given: ${MoneyUtils.formatRupees(summary.monthlyGivenPaise)}",
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenReports
                 )
+                MetricPillCard(
+                    label = "Reports & PDF",
+                    amountText = "${summary.totalActiveCustomers + summary.totalActiveSuppliers} Accounts",
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    icon = Icons.Outlined.Assessment,
+                    subtitle = "Statements & export",
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenReports
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredReveal(4)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 QuickActionChip(
                     icon = Icons.Outlined.Assessment,
                     label = strings.navReports,
+                    highlight = true,
                     testTag = "quick_reports",
                     onClick = onOpenReports
                 )
                 QuickActionChip(
-                    icon = Icons.AutoMirrored.Outlined.ReceiptLong,
-                    label = strings.navTransactions,
-                    testTag = "quick_transactions",
-                    onClick = onOpenTransactions
+                    icon = Icons.Outlined.AccountBalanceWallet,
+                    label = "Cashbook",
+                    testTag = "quick_cashbook",
+                    onClick = onOpenCashbook
                 )
                 QuickActionChip(
                     icon = Icons.Outlined.NotificationsActive,
                     label = strings.bulkReminders,
                     testTag = "quick_reminders",
                     onClick = onOpenReminders
-                )
-                QuickActionChip(
-                    icon = Icons.Outlined.Badge,
-                    label = "Business Card",
-                    testTag = "quick_business_card",
-                    onClick = onOpenBusinessCard
                 )
                 QuickActionChip(
                     icon = Icons.Outlined.Receipt,
@@ -305,34 +514,11 @@ fun DashboardScreen(
                     testTag = "quick_inventory",
                     onClick = onOpenInventory
                 )
-            }
-        }
-
-        // Today's Activity & Monthly Collection
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                MetricPillCard(
-                    label = "${strings.todaySummary} (${summary.todayTransactionCount})",
-                    amountText = MoneyUtils.formatRupees(summary.todayReceivedPaise),
-                    accentColor = khataColors.receivable,
-                    containerColor = khataColors.receivableContainer,
-                    icon = Icons.Default.ArrowDownward,
-                    subtitle = "Given: ${MoneyUtils.formatRupees(summary.todayGivenPaise)}",
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenTransactions
-                )
-                MetricPillCard(
-                    label = strings.monthlyCollection,
-                    amountText = MoneyUtils.formatRupees(summary.monthlyReceivedPaise),
-                    accentColor = MaterialTheme.colorScheme.primary,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    icon = Icons.AutoMirrored.Outlined.ReceiptLong,
-                    subtitle = "Credit: ${MoneyUtils.formatRupees(summary.monthlyGivenPaise)}",
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenReports
+                QuickActionChip(
+                    icon = Icons.Outlined.Badge,
+                    label = "Business Card",
+                    testTag = "quick_business_card",
+                    onClick = onOpenBusinessCard
                 )
             }
         }
@@ -343,6 +529,7 @@ fun DashboardScreen(
                 GlassCard(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .staggeredReveal(5)
                         .testTag("overdue_card"),
                     onClick = onOpenReminders
                 ) {
@@ -400,7 +587,7 @@ fun DashboardScreen(
             }
         }
 
-        // Outstanding Customer & Supplier Balances
+        // Customers with Outstanding Balances
         if (summary.topOutstandingCustomers.isNotEmpty() || summary.topOutstandingSuppliers.isNotEmpty()) {
             item {
                 SectionHeader(
@@ -413,6 +600,7 @@ fun DashboardScreen(
                 GlassCard(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .staggeredReveal(5)
                         .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
                 ) {
                     Row(
@@ -425,7 +613,11 @@ fun DashboardScreen(
                                 .clickable(onClick = onOpenCustomersTab)
                                 .padding(4.dp)
                         ) {
-                            Text("Customer Receivables", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "Customer Receivables",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             Text(
                                 MoneyUtils.formatRupees(summary.customerOutstandingPaise),
                                 style = KhataNumericTypography.rowAmount,
@@ -439,7 +631,11 @@ fun DashboardScreen(
                                 .clickable(onClick = onOpenSuppliersTab)
                                 .padding(4.dp)
                         ) {
-                            Text("Supplier Payables", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "Supplier Payables",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             Text(
                                 MoneyUtils.formatRupees(summary.supplierOutstandingPaise),
                                 style = KhataNumericTypography.rowAmount,
@@ -449,7 +645,7 @@ fun DashboardScreen(
                     }
                     if (summary.topOutstandingCustomers.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-                        summary.topOutstandingCustomers.take(4).forEachIndexed { idx, p ->
+                        summary.topOutstandingCustomers.take(5).forEachIndexed { idx, p ->
                             if (idx > 0) Spacer(Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier
@@ -460,7 +656,12 @@ fun DashboardScreen(
                                 PartyAvatar(name = p.party.name, imagePath = p.party.profileImagePath, size = 36.dp)
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(p.party.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        p.party.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     Text(
                                         p.party.phone.ifBlank { p.party.category },
                                         style = MaterialTheme.typography.bodySmall,
@@ -481,11 +682,13 @@ fun DashboardScreen(
 
         // Recent Transactions
         item {
-            SectionHeader(
-                title = strings.recentTransactions,
-                actionLabel = if (summary.recentTransactions.isNotEmpty()) "See All" else null,
-                onAction = onOpenTransactions
-            )
+            Box(modifier = Modifier.staggeredReveal(6)) {
+                SectionHeader(
+                    title = strings.recentTransactions,
+                    actionLabel = if (summary.recentTransactions.isNotEmpty()) "See All" else null,
+                    onAction = onOpenTransactions
+                )
+            }
         }
 
         if (summary.recentTransactions.isEmpty()) {
@@ -493,22 +696,33 @@ fun DashboardScreen(
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     EmptyStateView(
                         icon = Icons.AutoMirrored.Outlined.ReceiptLong,
-                        title = "Welcome to KhataPro",
-                        subtitle = "Record your first credit or payment entry, or open Customers and Suppliers below to add accounts.",
-                        actionLabel = "Open Customers",
-                        onAction = onOpenCustomersTab
+                        title = "Welcome to Khata Pro",
+                        subtitle = "Add your first customer or supplier above, or record a credit or payment entry to start your ledger.",
+                        actionLabel = "Add Customer",
+                        onAction = onQuickAddCustomer
                     )
                 }
             }
         } else {
-            items(summary.recentTransactions.take(8), key = { it.transaction.id }) { item ->
+            items(
+                items = summary.recentTransactions.take(8),
+                key = { it.transaction.id },
+                contentType = { "recent_txn" }
+            ) { item ->
                 val isGave = item.transaction.type == TransactionType.YOU_GAVE.name
                 val amountColor = if (isGave) khataColors.payable else khataColors.receivable
                 val badgeBg = if (isGave) khataColors.payableContainer else khataColors.receivableContainer
+                val formattedDate = remember(item.transaction.timestamp, item.transaction.paymentMethod) {
+                    "${DateUtils.formatDateTime(item.transaction.timestamp)} • ${PaymentMethod.fromString(item.transaction.paymentMethod).displayName}"
+                }
                 GlassCard(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateItem(),
+                        .animateItem(
+                            fadeInSpec = tween(200, easing = KhataMotion.EmphasizedDecelerate),
+                            fadeOutSpec = tween(150),
+                            placementSpec = KhataMotion.listPlacementSpring
+                        ),
                     cornerRadius = 16.dp,
                     onClick = { onOpenTransaction(item.transaction.id) }
                 ) {
@@ -538,12 +752,8 @@ fun DashboardScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val sub = buildList {
-                                add(DateUtils.formatDateTime(item.transaction.timestamp))
-                                add(PaymentMethod.fromString(item.transaction.paymentMethod).displayName)
-                            }.joinToString(" • ")
                             Text(
-                                text = sub,
+                                text = formattedDate,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -580,6 +790,70 @@ fun DashboardScreen(
 }
 
 @Composable
+private fun PrimaryQuickActionTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accentColor: Color,
+    containerColor: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val khataColors = LocalKhataColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(16.dp),
+        color = khataColors.glassSurface,
+        border = BorderStroke(1.dp, khataColors.glassBorder),
+        tonalElevation = 0.dp,
+        shadowElevation = if (khataColors.isDark) 0.dp else 1.dp,
+        modifier = modifier
+            .pressScale(interactionSource, pressedScale = 0.96f)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(containerColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = accentColor,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun QuickActionChip(
     icon: ImageVector,
     label: String,
@@ -588,13 +862,17 @@ private fun QuickActionChip(
     onClick: () -> Unit
 ) {
     val khataColors = LocalKhataColors.current
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(14.dp),
         color = if (highlight) MaterialTheme.colorScheme.primary else khataColors.glassSurface,
         border = if (highlight) null else BorderStroke(1.dp, khataColors.glassBorder),
         tonalElevation = 0.dp,
-        modifier = Modifier.testTag(testTag)
+        modifier = Modifier
+            .pressScale(interactionSource, pressedScale = 0.96f)
+            .testTag(testTag)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

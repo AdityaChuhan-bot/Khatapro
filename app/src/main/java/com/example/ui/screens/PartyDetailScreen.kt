@@ -15,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,6 +90,7 @@ import com.example.data.local.entity.CommunicationLogEntity
 import com.example.data.local.entity.PartyType
 import com.example.data.local.entity.PaymentMethod
 import com.example.data.local.entity.TransactionType
+import com.example.ui.components.AnimatedRupeeText
 import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassCard
@@ -96,8 +98,11 @@ import com.example.ui.components.HeroGlassCard
 import com.example.ui.components.PartyAvatar
 import com.example.ui.components.StatusPill
 import com.example.ui.i18n.LocalKhataStrings
+import com.example.ui.theme.KhataMotion
 import com.example.ui.theme.KhataNumericTypography
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.pressScale
+import com.example.ui.theme.staggeredReveal
 import com.example.ui.viewmodel.KhataProViewModel
 import com.example.util.CardImageGenerator
 import com.example.util.CommunicationUtils
@@ -292,8 +297,11 @@ fun PartyDetailScreen(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        val gaveInteraction = remember { MutableInteractionSource() }
+                        val gotInteraction = remember { MutableInteractionSource() }
                         Button(
                             onClick = { onAddTransaction(party.id, TransactionType.YOU_GAVE) },
+                            interactionSource = gaveInteraction,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = khataColors.payable,
                                 contentColor = Color.White
@@ -302,6 +310,7 @@ fun PartyDetailScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
+                                .pressScale(gaveInteraction, pressedScale = 0.96f)
                                 .testTag("party_you_gave_button")
                         ) {
                             Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -310,6 +319,7 @@ fun PartyDetailScreen(
                         }
                         Button(
                             onClick = { onAddTransaction(party.id, TransactionType.YOU_GOT) },
+                            interactionSource = gotInteraction,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = khataColors.receivable,
                                 contentColor = Color.White
@@ -318,6 +328,7 @@ fun PartyDetailScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
+                                .pressScale(gotInteraction, pressedScale = 0.96f)
                                 .testTag("party_you_got_button")
                         ) {
                             Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -350,7 +361,9 @@ fun PartyDetailScreen(
             // Net Balance Hero Card
             item {
                 HeroGlassCard(
-                    modifier = Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                    modifier = Modifier
+                        .staggeredReveal(0)
+                        .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -368,26 +381,25 @@ fun PartyDetailScreen(
                                 color = Color.White.copy(alpha = 0.8f)
                             )
                             Spacer(Modifier.height(4.dp))
-                            AnimatedContent(
-                                targetState = netBalance,
-                                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
-                                label = "netBalanceAnim"
-                            ) { bal ->
-                                Text(
-                                    text = MoneyUtils.formatRupees(abs(bal)),
-                                    style = KhataNumericTypography.heroAmount,
-                                    color = Color.White
-                                )
-                            }
+                            AnimatedRupeeText(
+                                paise = abs(netBalance),
+                                style = KhataNumericTypography.heroAmount,
+                                color = Color.White,
+                                animateOnFirstLoad = true
+                            )
                         }
 
                         if (netBalance != 0L) {
+                            val settleInteraction = remember { MutableInteractionSource() }
                             Surface(
                                 onClick = { showSettleConfirm = true },
+                                interactionSource = settleInteraction,
                                 shape = RoundedCornerShape(14.dp),
                                 color = Color.White.copy(alpha = 0.14f),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
-                                modifier = Modifier.testTag("hero_settle_account_button")
+                                modifier = Modifier
+                                    .pressScale(settleInteraction, pressedScale = 0.95f)
+                                    .testTag("hero_settle_account_button")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -442,16 +454,16 @@ fun PartyDetailScreen(
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Total Gave", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
-                            Text(
-                                MoneyUtils.formatRupees(currentSummary.totalGivenPaise),
+                            AnimatedRupeeText(
+                                paise = currentSummary.totalGivenPaise,
                                 style = KhataNumericTypography.badgeAmount,
                                 color = Color(0xFFFCA5A5)
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text("Total Got", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
-                            Text(
-                                MoneyUtils.formatRupees(currentSummary.totalReceivedPaise),
+                            AnimatedRupeeText(
+                                paise = currentSummary.totalReceivedPaise,
                                 style = KhataNumericTypography.badgeAmount,
                                 color = Color(0xFF6EE7B7)
                             )
@@ -472,6 +484,7 @@ fun PartyDetailScreen(
                     onClick = { showDueDateDialog = true },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .staggeredReveal(1)
                         .testTag("party_due_date_bar")
                 ) {
                     Row(
@@ -530,6 +543,7 @@ fun PartyDetailScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .staggeredReveal(2)
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -657,7 +671,9 @@ fun PartyDetailScreen(
             // Ledger Entries Header
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .staggeredReveal(3),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -685,16 +701,27 @@ fun PartyDetailScreen(
                 }
             } else {
                 // Display newest first while retaining exact chronological running balance on each entry
-                items(ledgerEntries.asReversed(), key = { it.transaction.id }) { entry ->
+                val reversedEntries = ledgerEntries.asReversed()
+                items(
+                    items = reversedEntries,
+                    key = { it.transaction.id },
+                    contentType = { "ledger_entry" }
+                ) { entry ->
                     val txn = entry.transaction
                     val isGave = txn.type == TransactionType.YOU_GAVE.name
                     val accent = if (isGave) khataColors.payable else khataColors.receivable
                     val bg = if (isGave) khataColors.payableContainer else khataColors.receivableContainer
+                    val formattedDateTime = remember(txn.timestamp) { DateUtils.formatDateTime(txn.timestamp) }
+                    val methodDisplayName = remember(txn.paymentMethod) { PaymentMethod.fromString(txn.paymentMethod).displayName }
 
                     GlassCard(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .animateItem()
+                            .animateItem(
+                                fadeInSpec = tween(200, easing = KhataMotion.EmphasizedDecelerate),
+                                fadeOutSpec = tween(150),
+                                placementSpec = KhataMotion.listPlacementSpring
+                            )
                             .testTag("ledger_entry_${txn.id}"),
                         cornerRadius = 16.dp,
                         onClick = { onOpenTransaction(txn.id) }
@@ -707,7 +734,7 @@ fun PartyDetailScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = DateUtils.formatDateTime(txn.timestamp),
+                                        text = formattedDateTime,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -717,7 +744,7 @@ fun PartyDetailScreen(
                                         color = MaterialTheme.colorScheme.surfaceVariant
                                     ) {
                                         Text(
-                                            text = PaymentMethod.fromString(txn.paymentMethod).displayName,
+                                            text = methodDisplayName,
                                             style = MaterialTheme.typography.labelSmall,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )

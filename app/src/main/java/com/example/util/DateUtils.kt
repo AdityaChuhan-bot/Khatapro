@@ -12,23 +12,42 @@ object DateUtils {
 
     private val indianLocale = Locale.forLanguageTag("en-IN")
 
+    private val shortDateFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("dd MMM yyyy", indianLocale)
+    }
+    private val numericDateFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("dd/MM/yyyy", indianLocale)
+    }
+    private val dateTimeFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("dd MMM yyyy, hh:mm a", indianLocale)
+    }
+    private val timeOnlyFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("hh:mm a", indianLocale)
+    }
+    private val monthYearFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("MMMM yyyy", indianLocale)
+    }
+    private val fileTimestampFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+    }
+
     fun formatShortDate(millis: Long): String =
-        SimpleDateFormat("dd MMM yyyy", indianLocale).format(Date(millis))
+        shortDateFormat.get()!!.format(Date(millis))
 
     fun formatNumericDate(millis: Long): String =
-        SimpleDateFormat("dd/MM/yyyy", indianLocale).format(Date(millis))
+        numericDateFormat.get()!!.format(Date(millis))
 
     fun formatDateTime(millis: Long): String =
-        SimpleDateFormat("dd MMM yyyy, hh:mm a", indianLocale).format(Date(millis))
+        dateTimeFormat.get()!!.format(Date(millis))
 
     fun formatTimeOnly(millis: Long): String =
-        SimpleDateFormat("hh:mm a", indianLocale).format(Date(millis))
+        timeOnlyFormat.get()!!.format(Date(millis))
 
     fun formatMonthYear(millis: Long): String =
-        SimpleDateFormat("MMMM yyyy", indianLocale).format(Date(millis))
+        monthYearFormat.get()!!.format(Date(millis))
 
     fun formatFileTimestamp(millis: Long = System.currentTimeMillis()): String =
-        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(millis))
+        fileTimestampFormat.get()!!.format(Date(millis))
 
     fun startOfTodayMillis(now: Long = System.currentTimeMillis()): Long {
         val cal = Calendar.getInstance().apply {

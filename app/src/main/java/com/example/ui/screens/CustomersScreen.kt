@@ -4,6 +4,11 @@ import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -59,12 +64,15 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.dao.PartyWithSummary
 import com.example.data.local.entity.PartyEntity
 import com.example.data.local.entity.PartyType
+import com.example.ui.components.AnimatedRupeeText
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassCard
 import com.example.ui.components.PartyAvatar
 import com.example.ui.i18n.LocalKhataStrings
+import com.example.ui.theme.KhataMotion
 import com.example.ui.theme.KhataNumericTypography
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.staggeredReveal
 import com.example.util.AttachmentStorage
 import com.example.util.ContactPickerUtils
 import com.example.util.DateUtils
@@ -146,7 +154,9 @@ fun CustomersScreen(
     ) {
         Spacer(Modifier.height(12.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggeredReveal(0),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -218,25 +228,32 @@ fun CustomersScreen(
         Spacer(Modifier.height(10.dp))
 
         // Summary Bar
-        GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggeredReveal(1),
+            cornerRadius = 16.dp
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
                     Text(strings.youWillGet, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        text = MoneyUtils.formatRupees(totalReceivable),
+                    AnimatedRupeeText(
+                        paise = totalReceivable,
                         style = KhataNumericTypography.rowAmount,
-                        color = khataColors.receivable
+                        color = khataColors.receivable,
+                        animateOnFirstLoad = true
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(strings.youWillGive, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        text = MoneyUtils.formatRupees(totalPayable),
+                    AnimatedRupeeText(
+                        paise = totalPayable,
                         style = KhataNumericTypography.rowAmount,
-                        color = khataColors.payable
+                        color = khataColors.payable,
+                        animateOnFirstLoad = true
                     )
                 }
             }
@@ -254,6 +271,7 @@ fun CustomersScreen(
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .staggeredReveal(2)
                 .testTag("party_search_input")
         )
 
@@ -263,6 +281,7 @@ fun CustomersScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .staggeredReveal(3)
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -284,94 +303,114 @@ fun CustomersScreen(
 
         Spacer(Modifier.height(6.dp))
 
-        if (filteredList.isEmpty()) {
-            EmptyStateView(
-                icon = Icons.Outlined.PeopleOutline,
-                title = if (showArchived) "No archived accounts" else "No ${selectedType.name.lowercase()}s found",
-                subtitle = if (showArchived) "Archived accounts appear here and can be restored anytime." else strings.noPartiesYet,
-                actionLabel = if (!showArchived) "+ Add ${if (selectedType == PartyType.CUSTOMER) "Customer" else "Supplier"}" else null,
-                onAction = if (!showArchived) ({ showAddPartyDialog = true }) else null
-            )
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(filteredList, key = { it.party.id }) { item ->
-                    val bal = item.netBalancePaise
-                    val balColor = when {
-                        bal > 0L -> khataColors.receivable
-                        bal < 0L -> khataColors.payable
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    val balLabel = when {
-                        bal > 0L -> strings.youWillGet
-                        bal < 0L -> strings.youWillGive
-                        else -> strings.settled
-                    }
-                    GlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateItem()
-                            .testTag("party_row_${item.party.id}"),
-                        cornerRadius = 16.dp,
-                        onClick = { onOpenParty(item.party.id) }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            PartyAvatar(
-                                name = item.party.name,
-                                imagePath = item.party.profileImagePath,
-                                isSupplier = item.party.type == PartyType.SUPPLIER.name
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.party.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+        AnimatedContent(
+            targetState = filteredList.isEmpty(),
+            transitionSpec = {
+                fadeIn(tween(220, easing = KhataMotion.EmphasizedDecelerate)) togetherWith
+                    fadeOut(tween(140, easing = KhataMotion.StandardEasing))
+            },
+            label = "partyListEmptyState"
+        ) { isEmpty ->
+            if (isEmpty) {
+                EmptyStateView(
+                    icon = Icons.Outlined.PeopleOutline,
+                    title = if (showArchived) "No archived accounts" else "No ${selectedType.name.lowercase()}s found",
+                    subtitle = if (showArchived) "Archived accounts appear here and can be restored anytime." else strings.noPartiesYet,
+                    actionLabel = if (!showArchived) "+ Add ${if (selectedType == PartyType.CUSTOMER) "Customer" else "Supplier"}" else null,
+                    onAction = if (!showArchived) ({ showAddPartyDialog = true }) else null
+                )
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(
+                        items = filteredList,
+                        key = { it.party.id },
+                        contentType = { "party_row" }
+                    ) { item ->
+                        val bal = item.netBalancePaise
+                        val balColor = when {
+                            bal > 0L -> khataColors.receivable
+                            bal < 0L -> khataColors.payable
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        val balLabel = when {
+                            bal > 0L -> strings.youWillGet
+                            bal < 0L -> strings.youWillGive
+                            else -> strings.settled
+                        }
+                        val formattedDate = remember(item.lastTransactionTimestamp, item.party.category) {
+                            item.lastTransactionTimestamp?.let { DateUtils.formatShortDate(it) }
+                                ?: item.party.category
+                        }
+                        GlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(
+                                    fadeInSpec = tween(200, easing = KhataMotion.EmphasizedDecelerate),
+                                    fadeOutSpec = tween(150),
+                                    placementSpec = KhataMotion.listPlacementSpring
                                 )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (item.party.phone.isNotBlank()) {
-                                        Icon(
-                                            Icons.Outlined.Phone,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(12.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(Modifier.width(3.dp))
-                                        Text(
-                                            text = item.party.phone,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                    }
+                                .testTag("party_row_${item.party.id}"),
+                            cornerRadius = 16.dp,
+                            onClick = { onOpenParty(item.party.id) }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                PartyAvatar(
+                                    name = item.party.name,
+                                    imagePath = item.party.profileImagePath,
+                                    isSupplier = item.party.type == PartyType.SUPPLIER.name
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = item.lastTransactionTimestamp?.let { DateUtils.formatShortDate(it) }
-                                            ?: item.party.category,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = item.party.name,
+                                        style = MaterialTheme.typography.titleSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (item.party.phone.isNotBlank()) {
+                                            Icon(
+                                                Icons.Outlined.Phone,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(12.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(
+                                                text = item.party.phone,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                        Text(
+                                            text = formattedDate,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = MoneyUtils.formatRupees(abs(bal)),
-                                    style = KhataNumericTypography.rowAmount,
-                                    color = balColor
-                                )
-                                Text(
-                                    text = balLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = balColor
-                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = MoneyUtils.formatRupees(abs(bal)),
+                                        style = KhataNumericTypography.rowAmount,
+                                        color = balColor
+                                    )
+                                    Text(
+                                        text = balLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = balColor
+                                    )
+                                }
                             }
                         }
                     }
@@ -425,6 +464,7 @@ fun PartyEditorDialog(
     }
     var profileImagePath by remember { mutableStateOf(initialParty?.profileImagePath) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -582,7 +622,9 @@ fun PartyEditorDialog(
         },
         confirmButton = {
             Button(
+                enabled = !isSaving,
                 onClick = {
+                    if (isSaving) return@Button
                     val trimmedName = name.trim()
                     if (trimmedName.isEmpty()) {
                         errorMsg = "Please enter a name."
@@ -595,6 +637,7 @@ fun PartyEditorDialog(
                                 return@Button
                             }
                     }
+                    isSaving = true
                     val signedOpening = if (openingIsReceivable) abs(absOpening) else -abs(absOpening)
                     val entity = (initialParty ?: PartyEntity(name = trimmedName)).copy(
                         name = trimmedName,
@@ -611,7 +654,7 @@ fun PartyEditorDialog(
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Save")
+                Text(if (isSaving) "Saving..." else "Save")
             }
         },
         dismissButton = {

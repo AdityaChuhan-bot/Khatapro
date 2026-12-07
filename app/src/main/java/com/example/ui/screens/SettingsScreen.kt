@@ -23,15 +23,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Message
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Receipt
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TableView
@@ -75,6 +82,7 @@ import com.example.ui.components.StatusPill
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalKhataStrings
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.staggeredReveal
 import com.example.util.CommunicationUtils
 import com.example.util.DateUtils
 import kotlinx.coroutines.Dispatchers
@@ -104,6 +112,12 @@ fun SettingsScreen(
     onOpenImportWizard: () -> Unit,
     onOpenReports: () -> Unit = {},
     onOpenTransactions: () -> Unit = {},
+    onOpenCashbook: () -> Unit = {},
+    onOpenBilling: () -> Unit = {},
+    onOpenInventory: () -> Unit = {},
+    onOpenReminders: () -> Unit = {},
+    onOpenBusinessCard: () -> Unit = {},
+    onOpenUpiQr: () -> Unit = {},
     onEmitMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -172,13 +186,19 @@ fun SettingsScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("more_screen"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Privacy & Zero-Ads Hero Banner
         item {
-            HeroGlassCard(modifier = Modifier.fillMaxWidth()) {
+            HeroGlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredReveal(0)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         Icons.Outlined.VerifiedUser,
@@ -215,42 +235,141 @@ fun SettingsScreen(
             }
         }
 
-        // Reports & All Transactions Quick Access (moved out of bottom bar for cleaner navigation)
+        // Reports & Business Tools Hub
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredReveal(1),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                GlassCard(
-                    onClick = onOpenReports,
-                    cornerRadius = 16.dp,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("settings_reports_card")
+                SectionHeader(title = "Reports & Business Tools")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Assessment, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(strings.navReports, style = MaterialTheme.typography.titleSmall)
-                            Text("PDF & analytics", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    GlassCard(
+                        onClick = onOpenReports,
+                        cornerRadius = 16.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_reports_card")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Assessment, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(strings.navReports, style = MaterialTheme.typography.titleSmall)
+                                Text("PDF & summaries", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    GlassCard(
+                        onClick = onOpenCashbook,
+                        cornerRadius = 16.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_cashbook_card")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.AccountBalanceWallet, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text("Cashbook", style = MaterialTheme.typography.titleSmall)
+                                Text("Daily cash in/out", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    GlassCard(
+                        onClick = onOpenBilling,
+                        cornerRadius = 16.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_billing_card")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Receipt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text("Invoices", style = MaterialTheme.typography.titleSmall)
+                                Text("GST & credit bills", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    GlassCard(
+                        onClick = onOpenInventory,
+                        cornerRadius = 16.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_inventory_card")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Inventory2, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text("Inventory", style = MaterialTheme.typography.titleSmall)
+                                Text("Stock & items", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    GlassCard(
+                        onClick = onOpenReminders,
+                        cornerRadius = 16.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_reminders_card")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text("Reminders", style = MaterialTheme.typography.titleSmall)
+                                Text("Overdue follow-up", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    GlassCard(
+                        onClick = onOpenUpiQr,
+                        cornerRadius = 16.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_upi_card")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.QrCode2, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text("UPI & QR", style = MaterialTheme.typography.titleSmall)
+                                Text("Collect payments", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
                 GlassCard(
-                    onClick = onOpenTransactions,
+                    onClick = onOpenBusinessCard,
                     cornerRadius = 16.dp,
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("settings_transactions_card")
+                        .fillMaxWidth()
+                        .testTag("settings_business_card")
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(strings.navTransactions, style = MaterialTheme.typography.titleSmall)
-                            Text("Full history", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Outlined.Badge, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Digital Business Card", style = MaterialTheme.typography.titleSmall)
+                            Text("Share shop details & UPI payment card", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        Text("Open", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -262,6 +381,7 @@ fun SettingsScreen(
                 onClick = onOpenImportWizard,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .staggeredReveal(2)
                     .testTag("settings_import_okcredit_card")
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -286,9 +406,10 @@ fun SettingsScreen(
 
         // Appearance & Language
         item {
-            SectionHeader(title = "Language & Appearance")
-            Spacer(Modifier.height(8.dp))
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.staggeredReveal(3)) {
+                SectionHeader(title = "Language & Appearance")
+                Spacer(Modifier.height(8.dp))
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
@@ -316,22 +437,29 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ThemeMode.entries.forEach { mode ->
+                        val label = when (mode) {
+                            ThemeMode.SYSTEM -> "Follow System"
+                            ThemeMode.LIGHT -> "Light"
+                            ThemeMode.DARK -> "Dark"
+                        }
                         FilterChip(
                             selected = settings.themeMode == mode,
                             onClick = { onUpdateThemeMode(mode) },
-                            label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                            label = { Text(label) },
                             modifier = Modifier.testTag("theme_chip_${mode.name.lowercase()}")
                         )
                     }
+                }
                 }
             }
         }
 
         // Security & Privacy
         item {
-            SectionHeader(title = "App Security & Privacy")
-            Spacer(Modifier.height(8.dp))
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.staggeredReveal(4)) {
+                SectionHeader(title = "App Security & Privacy")
+                Spacer(Modifier.height(8.dp))
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -398,6 +526,7 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
             }
         }
 
@@ -474,6 +603,24 @@ fun SettingsScreen(
                     Icon(Icons.Outlined.TableView, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Export Full Ledger as CSV")
+                }
+
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.Top) {
+                    Icon(
+                        Icons.Outlined.CloudOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Local-First Mode: All accounts and entries stay on your phone in encrypted-backup-ready Room storage. Automatic cloud backup and multi-device sync require future backend integration.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

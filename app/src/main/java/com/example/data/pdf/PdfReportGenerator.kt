@@ -42,13 +42,13 @@ class PdfReportGenerator(private val context: Context) {
         private const val CONTENT_WIDTH = PAGE_WIDTH - (MARGIN * 2)
     }
 
-    private val primaryColor = Color.rgb(15, 61, 62)
-    private val greenColor = Color.rgb(14, 159, 110)
-    private val redColor = Color.rgb(220, 38, 38)
-    private val darkText = Color.rgb(17, 24, 39)
-    private val mutedText = Color.rgb(100, 116, 139)
-    private val borderColor = Color.rgb(226, 232, 240)
-    private val tintFill = Color.rgb(245, 247, 250)
+    private val primaryColor = Color.rgb(8, 127, 91)    // Midnight Emerald Primary #087F5B
+    private val greenColor = Color.rgb(22, 134, 93)   // Midnight Emerald Success #16865D
+    private val redColor = Color.rgb(212, 91, 91)     // Midnight Emerald Danger #D45B5B
+    private val darkText = Color.rgb(32, 42, 38)      // Midnight Emerald Main Text #202A26
+    private val mutedText = Color.rgb(119, 130, 124)  // Midnight Emerald Secondary Text #77827C
+    private val borderColor = Color.rgb(230, 235, 231)// Midnight Emerald Border #E6EBE7
+    private val tintFill = Color.rgb(238, 242, 239)   // Midnight Emerald Secondary Surface #EEF2EF
 
     /**
      * Generates a complete Customer/Supplier Account Statement PDF with multi-page pagination.
@@ -96,7 +96,7 @@ class PdfReportGenerator(private val context: Context) {
         // Header banner
         fillPaint.color = primaryColor
         canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 86f, fillPaint)
-        canvas.drawText(settings.businessName.ifBlank { "KhataPro Business" }, MARGIN, 36f, titlePaint)
+        canvas.drawText(settings.businessName.ifBlank { "Khata Pro Business" }, MARGIN, 36f, titlePaint)
         val bizSub = buildList {
             if (settings.businessPhone.isNotBlank()) add("Ph: ${settings.businessPhone}")
             if (settings.businessGstin.isNotBlank()) add("GSTIN: ${settings.businessGstin}")

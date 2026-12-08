@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,11 +19,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,12 +32,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalIconButton
@@ -49,6 +51,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +59,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,19 +70,27 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.dao.PartyWithSummary
 import com.example.data.local.entity.PartyEntity
 import com.example.data.local.entity.PartyType
-import com.example.ui.components.AnimatedRupeeText
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassCard
+import com.example.ui.components.KhataBalancePill
+import com.example.ui.components.KhataPullToRefreshBox
+import com.example.ui.components.KhataSearchField
+import com.example.ui.components.LocalBottomBarScrollConnection
 import com.example.ui.components.PartyAvatar
+import com.example.ui.components.SummaryMetricStrip
 import com.example.ui.i18n.LocalKhataStrings
 import com.example.ui.theme.KhataMotion
-import com.example.ui.theme.KhataNumericTypography
+import com.example.ui.theme.KhataTokens
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.pressScale
+import com.example.ui.theme.springScaleEntrance
+import com.example.ui.theme.springScrollReveal
 import com.example.ui.theme.staggeredReveal
 import com.example.util.AttachmentStorage
 import com.example.util.ContactPickerUtils
 import com.example.util.DateUtils
 import com.example.util.MoneyUtils
+import com.example.util.ValidationUtils
 import kotlin.math.abs
 
 private enum class PartySortOrder(val label: String) {
@@ -90,12 +104,15 @@ fun CustomersScreen(
     activeParties: List<PartyWithSummary>,
     archivedParties: List<PartyWithSummary>,
     onOpenParty: (Long) -> Unit,
-    onSaveParty: (PartyEntity) -> Unit,
+    onSaveParty: (PartyEntity, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
     fixedPartyType: PartyType? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRefresh: () -> Unit = {}
 ) {
     val strings = LocalKhataStrings.current
     val khataColors = LocalKhataColors.current
+    val haptic = LocalHapticFeedback.current
+    val bottomBarScrollConnection = LocalBottomBarScrollConnection.current
 
     val context = LocalContext.current
     var internalSelectedType by remember(fixedPartyType) { mutableStateOf(fixedPartyType ?: PartyType.CUSTOMER) }
@@ -150,9 +167,9 @@ fun CustomersScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag(if (selectedType == PartyType.SUPPLIER) "suppliers_screen" else "customers_screen")
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = KhataTokens.ScreenHorizontalPadding)
     ) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(KhataTokens.SpacingMd))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -172,39 +189,54 @@ fun CustomersScreen(
                 )
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(KhataTokens.SpacingSm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val contactInteraction = remember { MutableInteractionSource() }
                 FilledTonalIconButton(
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         runCatching {
                             quickContactLauncher.launch(ContactPickerUtils.buildPickPhoneContactIntent())
                         }
                     },
-                    modifier = Modifier.testTag("pick_contact_quick_button")
+                    interactionSource = contactInteraction,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .pressScale(contactInteraction)
+                        .testTag("pick_contact_quick_button")
                 ) {
                     Icon(
                         Icons.Outlined.Contacts,
                         contentDescription = "Add from Phone Contacts"
                     )
                 }
+                val addInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         prefillPartyFromContact = null
                         showAddPartyDialog = true
                     },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.testTag("add_party_button")
+                    interactionSource = addInteraction,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                    modifier = Modifier
+                        .heightIn(min = KhataTokens.ButtonHeight)
+                        .pressScale(addInteraction)
+                        .testTag("add_party_button")
                 ) {
-                    Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (selectedType == PartyType.CUSTOMER) "Add Customer" else "Add Supplier")
+                    Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(KhataTokens.SpacingXs + KhataTokens.SpacingXxs))
+                    Text(
+                        text = if (selectedType == PartyType.CUSTOMER) "Add Customer" else "Add Supplier",
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
             }
         }
 
         if (fixedPartyType == null) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(KhataTokens.SpacingMd))
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = selectedType == PartyType.CUSTOMER,
@@ -225,57 +257,33 @@ fun CustomersScreen(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(KhataTokens.SpacingMd))
 
         // Summary Bar
-        GlassCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .staggeredReveal(1),
-            cornerRadius = 16.dp
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(strings.youWillGet, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    AnimatedRupeeText(
-                        paise = totalReceivable,
-                        style = KhataNumericTypography.rowAmount,
-                        color = khataColors.receivable,
-                        animateOnFirstLoad = true
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(strings.youWillGive, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    AnimatedRupeeText(
-                        paise = totalPayable,
-                        style = KhataNumericTypography.rowAmount,
-                        color = khataColors.payable,
-                        animateOnFirstLoad = true
-                    )
-                }
-            }
-        }
+        SummaryMetricStrip(
+            leftLabel = strings.youWillGet,
+            leftPaise = totalReceivable,
+            leftColor = khataColors.receivable,
+            rightLabel = strings.youWillGive,
+            rightPaise = totalPayable,
+            rightColor = khataColors.payable,
+            animateOnFirstLoad = true,
+            modifier = Modifier.staggeredReveal(1)
+        )
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(KhataTokens.ItemSpacing))
 
-        // Search bar
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text(strings.searchHint) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+        // Search bar with clear button
+        KhataSearchField(
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            placeholder = strings.searchHint,
             modifier = Modifier
-                .fillMaxWidth()
                 .staggeredReveal(2)
                 .testTag("party_search_input")
         )
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(KhataTokens.SpacingSm))
 
         // Sort & Archive Filter Chips
         Row(
@@ -283,7 +291,7 @@ fun CustomersScreen(
                 .fillMaxWidth()
                 .staggeredReveal(3)
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(KhataTokens.SpacingSm),
             verticalAlignment = Alignment.CenterVertically
         ) {
             PartySortOrder.entries.forEach { order ->
@@ -301,114 +309,126 @@ fun CustomersScreen(
             )
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(KhataTokens.SpacingXs + KhataTokens.SpacingXxs))
 
-        AnimatedContent(
-            targetState = filteredList.isEmpty(),
-            transitionSpec = {
-                fadeIn(tween(220, easing = KhataMotion.EmphasizedDecelerate)) togetherWith
-                    fadeOut(tween(140, easing = KhataMotion.StandardEasing))
-            },
-            label = "partyListEmptyState"
-        ) { isEmpty ->
-            if (isEmpty) {
-                EmptyStateView(
-                    icon = Icons.Outlined.PeopleOutline,
-                    title = if (showArchived) "No archived accounts" else "No ${selectedType.name.lowercase()}s found",
-                    subtitle = if (showArchived) "Archived accounts appear here and can be restored anytime." else strings.noPartiesYet,
-                    actionLabel = if (!showArchived) "+ Add ${if (selectedType == PartyType.CUSTOMER) "Customer" else "Supplier"}" else null,
-                    onAction = if (!showArchived) ({ showAddPartyDialog = true }) else null
-                )
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(
-                        items = filteredList,
-                        key = { it.party.id },
-                        contentType = { "party_row" }
-                    ) { item ->
-                        val bal = item.netBalancePaise
-                        val balColor = when {
-                            bal > 0L -> khataColors.receivable
-                            bal < 0L -> khataColors.payable
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        val balLabel = when {
-                            bal > 0L -> strings.youWillGet
-                            bal < 0L -> strings.youWillGive
-                            else -> strings.settled
-                        }
-                        val formattedDate = remember(item.lastTransactionTimestamp, item.party.category) {
-                            item.lastTransactionTimestamp?.let { DateUtils.formatShortDate(it) }
-                                ?: item.party.category
-                        }
-                        GlassCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateItem(
-                                    fadeInSpec = tween(200, easing = KhataMotion.EmphasizedDecelerate),
-                                    fadeOutSpec = tween(150),
-                                    placementSpec = KhataMotion.listPlacementSpring
-                                )
-                                .testTag("party_row_${item.party.id}"),
-                            cornerRadius = 16.dp,
-                            onClick = { onOpenParty(item.party.id) }
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                PartyAvatar(
-                                    name = item.party.name,
-                                    imagePath = item.party.profileImagePath,
-                                    isSupplier = item.party.type == PartyType.SUPPLIER.name
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.party.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+        KhataPullToRefreshBox(
+            onRefresh = onRefresh,
+            modifier = Modifier.weight(1f)
+        ) {
+            AnimatedContent(
+                targetState = filteredList.isEmpty(),
+                transitionSpec = {
+                    fadeIn(tween(220, easing = KhataMotion.EmphasizedDecelerate)) togetherWith
+                        fadeOut(tween(140, easing = KhataMotion.StandardEasing))
+                },
+                label = "partyListEmptyState"
+            ) { isEmpty ->
+                if (isEmpty) {
+                    EmptyStateView(
+                        icon = if (selectedType == PartyType.SUPPLIER) Icons.Outlined.Storefront else Icons.Outlined.PeopleOutline,
+                        title = if (showArchived) "No archived accounts" else "No ${selectedType.name.lowercase()}s found",
+                        subtitle = if (showArchived) "Archived accounts appear here and can be restored anytime." else strings.noPartiesYet,
+                        actionLabel = if (!showArchived) "Add ${if (selectedType == PartyType.CUSTOMER) "Customer" else "Supplier"}" else null,
+                        onAction = if (!showArchived) ({ showAddPartyDialog = true }) else null
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(bottomBarScrollConnection),
+                        contentPadding = PaddingValues(top = KhataTokens.SpacingXs, bottom = 104.dp),
+                        verticalArrangement = Arrangement.spacedBy(KhataTokens.ItemSpacing)
+                    ) {
+                        itemsIndexed(
+                            items = filteredList,
+                            key = { _, item -> item.party.id },
+                            contentType = { _, _ -> "party_row" }
+                        ) { index, item ->
+                            val bal = item.netBalancePaise
+                            val balColor = when {
+                                bal > 0L -> khataColors.receivable
+                                bal < 0L -> khataColors.payable
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            val balContainer = when {
+                                bal > 0L -> khataColors.receivableContainer
+                                bal < 0L -> khataColors.payableContainer
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                            val balLabel = when {
+                                bal > 0L -> strings.youWillGet
+                                bal < 0L -> strings.youWillGive
+                                else -> strings.settled
+                            }
+                            val formattedDate = remember(item.lastTransactionTimestamp, item.party.category) {
+                                item.lastTransactionTimestamp?.let { DateUtils.formatShortDate(it) }
+                                    ?: item.party.category
+                            }
+                            GlassCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .staggeredReveal(index.coerceAtMost(6))
+                                    .springScrollReveal()
+                                    .animateItem(
+                                        fadeInSpec = tween(220, easing = KhataMotion.EmphasizedDecelerate),
+                                        fadeOutSpec = tween(150),
+                                        placementSpec = KhataMotion.listPlacementSpring
                                     )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (item.party.phone.isNotBlank()) {
-                                            Icon(
-                                                Icons.Outlined.Phone,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(12.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Spacer(Modifier.width(3.dp))
-                                            Text(
-                                                text = item.party.phone,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                        }
+                                    .testTag("party_row_${item.party.id}"),
+                                cornerRadius = KhataTokens.CardRadius,
+                                contentPadding = KhataTokens.CompactCardPadding,
+                                onClick = { onOpenParty(item.party.id) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    PartyAvatar(
+                                        name = item.party.name,
+                                        imagePath = item.party.profileImagePath,
+                                        isSupplier = item.party.type == PartyType.SUPPLIER.name
+                                    )
+                                    Spacer(Modifier.width(KhataTokens.SpacingMd))
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = formattedDate,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            text = item.party.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        Spacer(Modifier.height(KhataTokens.SpacingXxs))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (item.party.phone.isNotBlank()) {
+                                                Icon(
+                                                    Icons.Outlined.Phone,
+                                                    contentDescription = "Phone number",
+                                                    modifier = Modifier.size(12.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Spacer(Modifier.width(3.dp))
+                                                Text(
+                                                    text = item.party.phone,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Spacer(Modifier.width(KhataTokens.SpacingXs + KhataTokens.SpacingXxs))
+                                            }
+                                            Text(
+                                                text = formattedDate,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = MoneyUtils.formatRupees(abs(bal)),
-                                        style = KhataNumericTypography.rowAmount,
-                                        color = balColor
-                                    )
-                                    Text(
-                                        text = balLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = balColor
+                                    Spacer(Modifier.width(KhataTokens.SpacingSm))
+                                    KhataBalancePill(
+                                        amountPaise = abs(bal),
+                                        label = balLabel,
+                                        accentColor = balColor,
+                                        containerColor = balContainer
                                     )
                                 }
                             }
@@ -427,10 +447,16 @@ fun CustomersScreen(
                 showAddPartyDialog = false
                 prefillPartyFromContact = null
             },
-            onSave = { party ->
-                onSaveParty(party)
-                showAddPartyDialog = false
-                prefillPartyFromContact = null
+            onSave = { party, onResult ->
+                onSaveParty(
+                    party,
+                    {
+                        onResult(null)
+                        showAddPartyDialog = false
+                        prefillPartyFromContact = null
+                    },
+                    { err -> onResult(err) }
+                )
             }
         )
     }
@@ -441,9 +467,10 @@ fun PartyEditorDialog(
     initialParty: PartyEntity?,
     defaultType: PartyType = PartyType.CUSTOMER,
     onDismiss: () -> Unit,
-    onSave: (PartyEntity) -> Unit
+    onSave: (PartyEntity, onResult: (errorMessage: String?) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var name by remember { mutableStateOf(initialParty?.name ?: "") }
     var phone by remember { mutableStateOf(initialParty?.phone ?: "") }
     var partyType by remember {
@@ -493,6 +520,7 @@ fun PartyEditorDialog(
     }
 
     AlertDialog(
+        modifier = Modifier.springScaleEntrance(),
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -505,7 +533,7 @@ fun PartyEditorDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(KhataTokens.ItemSpacing)
             ) {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
@@ -520,20 +548,26 @@ fun PartyEditorDialog(
                     ) { Text("Supplier") }
                 }
 
+                val pickInteraction = remember { MutableInteractionSource() }
                 OutlinedButton(
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         runCatching {
                             contactPicker.launch(ContactPickerUtils.buildPickPhoneContactIntent())
                         }.onFailure {
                             errorMsg = "No contacts app available on this device."
                         }
                     },
+                    interactionSource = pickInteraction,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = KhataTokens.ButtonHeight)
+                        .pressScale(pickInteraction)
                         .testTag("pick_from_contacts_button")
                 ) {
                     Icon(Icons.Outlined.Contacts, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(KhataTokens.SpacingSm))
                     Text("Pick from Phone Contacts")
                 }
 
@@ -541,7 +575,9 @@ fun PartyEditorDialog(
                     value = name,
                     onValueChange = { name = it; errorMsg = null },
                     label = { Text("Full Name *") },
+                    isError = errorMsg != null && name.isBlank(),
                     singleLine = true,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("party_name_input")
@@ -549,10 +585,12 @@ fun PartyEditorDialog(
 
                 OutlinedTextField(
                     value = phone,
-                    onValueChange = { phone = it },
+                    onValueChange = { phone = it; errorMsg = null },
                     label = { Text("Mobile Number (Optional)") },
+                    isError = errorMsg != null && ValidationUtils.validateOptionalPhone(phone) != null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("party_phone_input")
@@ -563,6 +601,7 @@ fun PartyEditorDialog(
                     onValueChange = { address = it },
                     label = { Text("Address / Shop Location") },
                     singleLine = true,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -571,6 +610,7 @@ fun PartyEditorDialog(
                     onValueChange = { category = it },
                     label = { Text("Category (e.g. Retail, Wholesale)") },
                     singleLine = true,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -578,15 +618,17 @@ fun PartyEditorDialog(
                     value = openingStr,
                     onValueChange = { openingStr = it; errorMsg = null },
                     label = { Text("Opening Balance (₹)") },
+                    isError = errorMsg != null && openingStr.isNotBlank() && MoneyUtils.parseRupeesToPaise(openingStr) == null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("party_opening_input")
                 )
 
                 if (openingStr.isNotBlank()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(KhataTokens.SpacingSm)) {
                         FilterChip(
                             selected = openingIsReceivable,
                             onClick = { openingIsReceivable = true },
@@ -600,14 +642,20 @@ fun PartyEditorDialog(
                     }
                 }
 
+                val photoInteraction = remember { MutableInteractionSource() }
                 OutlinedButton(
                     onClick = {
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    interactionSource = photoInteraction,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = KhataTokens.ButtonHeight)
+                        .pressScale(photoInteraction)
                 ) {
                     Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(KhataTokens.SpacingSm))
                     Text(if (profileImagePath != null) "Change Profile Photo" else "Add Profile Photo (Optional)")
                 }
 
@@ -621,13 +669,19 @@ fun PartyEditorDialog(
             }
         },
         confirmButton = {
+            val saveInteraction = remember { MutableInteractionSource() }
             Button(
                 enabled = !isSaving,
+                interactionSource = saveInteraction,
                 onClick = {
                     if (isSaving) return@Button
                     val trimmedName = name.trim()
                     if (trimmedName.isEmpty()) {
                         errorMsg = "Please enter a name."
+                        return@Button
+                    }
+                    ValidationUtils.validateOptionalPhone(phone)?.let { phoneErr ->
+                        errorMsg = phoneErr
                         return@Button
                     }
                     val absOpening = if (openingStr.isBlank()) 0L else {
@@ -637,7 +691,9 @@ fun PartyEditorDialog(
                                 return@Button
                             }
                     }
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     isSaving = true
+                    errorMsg = null
                     val signedOpening = if (openingIsReceivable) abs(absOpening) else -abs(absOpening)
                     val entity = (initialParty ?: PartyEntity(name = trimmedName)).copy(
                         name = trimmedName,
@@ -648,12 +704,19 @@ fun PartyEditorDialog(
                         openingBalancePaise = signedOpening,
                         profileImagePath = profileImagePath
                     )
-                    onSave(entity)
+                    onSave(entity) { err ->
+                        isSaving = false
+                        if (err != null) {
+                            errorMsg = err
+                        }
+                    }
                 },
-                modifier = Modifier.testTag("save_party_confirm_button")
+                modifier = Modifier
+                    .pressScale(saveInteraction)
+                    .testTag("save_party_confirm_button")
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(KhataTokens.IconSm))
+                Spacer(Modifier.width(KhataTokens.SpacingXs))
                 Text(if (isSaving) "Saving..." else "Save")
             }
         },

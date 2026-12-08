@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,7 +21,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
@@ -28,14 +28,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,15 +44,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.GlassCard
+import com.example.ui.components.KhataPullToRefreshBox
+import com.example.ui.components.KhataTopAppBar
 import com.example.ui.components.SectionHeader
+import com.example.ui.theme.KhataTokens
+import com.example.ui.theme.pressScale
+import com.example.ui.theme.staggeredReveal
 import com.example.ui.viewmodel.KhataProViewModel
 import com.example.util.BusinessCardTheme
 import com.example.util.CardImageGenerator
@@ -70,6 +75,7 @@ fun BusinessCardScreen(
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
@@ -110,37 +116,32 @@ fun BusinessCardScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Digital Business Card", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            text = "Share your shop visiting card with UPI QR",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("business_card_back")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
+            KhataTopAppBar(
+                title = "Digital Business Card",
+                subtitle = "Share your shop visiting card with UPI QR",
+                onBack = onNavigateBack,
+                backTestTag = "business_card_back"
             )
         }
     ) { innerPadding ->
-        LazyColumn(
+        KhataPullToRefreshBox(
+            onRefresh = {},
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(innerPadding)
+        ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(KhataTokens.ScreenPadding),
+            verticalArrangement = Arrangement.spacedBy(KhataTokens.SectionSpacing)
         ) {
             item {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(KhataTokens.HeroRadius),
                     shadowElevation = 6.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .staggeredReveal(0)
                 ) {
                     Image(
                         bitmap = previewBitmap.asImageBitmap(),
@@ -149,7 +150,7 @@ fun BusinessCardScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(900f / 516f)
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(KhataTokens.HeroRadius))
                     )
                 }
             }
@@ -157,11 +158,14 @@ fun BusinessCardScreen(
             item {
                 SectionHeader(title = "Card Theme")
                 Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(KhataTokens.SpaceSm)) {
                     items(BusinessCardTheme.entries) { theme ->
                         FilterChip(
                             selected = selectedTheme == theme,
-                            onClick = { selectedTheme = theme },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedTheme = theme
+                            },
                             label = { Text(theme.label) },
                             leadingIcon = if (selectedTheme == theme) {
                                 { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
@@ -173,6 +177,8 @@ fun BusinessCardScreen(
             }
 
             item {
+                val shareInteraction = remember { MutableInteractionSource() }
+                val saveInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -180,6 +186,7 @@ fun BusinessCardScreen(
                     Button(
                         onClick = {
                             if (isSharing) return@Button
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             isSharing = true
                             scope.launch {
                                 val file = withContext(Dispatchers.IO) {
@@ -210,19 +217,22 @@ fun BusinessCardScreen(
                             }
                         },
                         enabled = !isSharing,
+                        interactionSource = shareInteraction,
                         modifier = Modifier
                             .weight(1f)
-                            .height(50.dp)
+                            .height(KhataTokens.ButtonHeight)
+                            .pressScale(shareInteraction)
                             .testTag("share_business_card_btn"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(KhataTokens.ControlRadius)
                     ) {
-                        Icon(Icons.Outlined.Share, contentDescription = "Share Business Card", modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Outlined.Share, contentDescription = "Share Business Card", modifier = Modifier.size(KhataTokens.IconSizeSm))
+                        Spacer(Modifier.width(KhataTokens.SpaceSm))
                         Text(if (isSharing) "Preparing..." else "Share Card PNG", fontWeight = FontWeight.SemiBold)
                     }
 
                     OutlinedButton(
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             viewModel.updateBusinessProfile(
                                 businessName = businessName,
                                 ownerName = ownerName,
@@ -232,12 +242,14 @@ fun BusinessCardScreen(
                                 merchantUpiId = upiId
                             )
                         },
+                        interactionSource = saveInteraction,
                         modifier = Modifier
-                            .height(50.dp)
+                            .height(KhataTokens.ButtonHeight)
+                            .pressScale(saveInteraction)
                             .testTag("save_business_card_profile_btn"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(KhataTokens.ControlRadius)
                     ) {
-                        Icon(Icons.Outlined.Save, contentDescription = "Save Profile", modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Save, contentDescription = "Save Profile", modifier = Modifier.size(KhataTokens.IconSizeSm))
                         Spacer(Modifier.width(6.dp))
                         Text("Save")
                     }
@@ -245,7 +257,7 @@ fun BusinessCardScreen(
             }
 
             item {
-                GlassCard {
+                GlassCard(modifier = Modifier.staggeredReveal(1)) {
                     SectionHeader(title = "Customize Card Details")
                     Spacer(Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -303,6 +315,7 @@ fun BusinessCardScreen(
                     }
                 }
             }
+        }
         }
     }
 }

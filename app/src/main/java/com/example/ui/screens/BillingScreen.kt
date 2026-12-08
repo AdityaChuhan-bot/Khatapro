@@ -1,10 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -12,13 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Receipt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,7 +48,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,7 +58,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -68,13 +72,22 @@ import com.example.data.local.entity.InvoiceType
 import com.example.data.local.entity.ProductEntity
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassCard
+import com.example.ui.components.KhataPullToRefreshBox
+import com.example.ui.components.KhataTopAppBar
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.KhataMotion
 import com.example.ui.theme.KhataNumericTypography
+import com.example.ui.theme.KhataTokens
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.pressScale
+import com.example.ui.theme.springScaleEntrance
+import com.example.ui.theme.springScrollReveal
+import com.example.ui.theme.staggeredReveal
 import com.example.ui.viewmodel.KhataProViewModel
 import com.example.util.CommunicationUtils
 import com.example.util.DateUtils
 import com.example.util.MoneyUtils
+import com.example.util.ValidationUtils
 
 private data class DraftLineItem(
     val productId: Long? = null,
@@ -94,116 +107,157 @@ fun BillingScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val khataColors = LocalKhataColors.current
 
     var showEditor by remember { mutableStateOf(false) }
     var editingInvoiceId by remember { mutableStateOf<Long?>(null) }
+    var invoicePendingDelete by remember { mutableStateOf<InvoiceEntity?>(null) }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = { Text("Bills & Invoices (${invoices.size})") }
+            KhataTopAppBar(
+                title = "Bills & Invoices (${invoices.size})",
+                onBack = onBack
             )
         },
         floatingActionButton = {
+            val fabInteraction = remember { MutableInteractionSource() }
             FloatingActionButton(
-                onClick = { editingInvoiceId = null; showEditor = true },
-                modifier = Modifier.testTag("create_invoice_fab")
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    editingInvoiceId = null
+                    showEditor = true
+                },
+                interactionSource = fabInteraction,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(KhataTokens.HeroRadius),
+                modifier = Modifier
+                    .pressScale(fabInteraction)
+                    .testTag("create_invoice_fab")
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Create Invoice")
             }
         }
     ) { innerPadding ->
-        if (invoices.isEmpty()) {
-            EmptyStateView(
-                icon = Icons.Outlined.Receipt,
-                title = "No bills or invoices yet",
-                subtitle = "Create GST or Non-GST Cash and Credit bills. Unpaid credit bills can link directly to your customer's ledger without creating duplicates on edit.",
-                actionLabel = "+ Create First Invoice",
-                onAction = { editingInvoiceId = null; showEditor = true },
-                modifier = Modifier.padding(innerPadding)
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .testTag("billing_screen"),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(invoices, key = { it.id }) { inv ->
-                    val statusColor = when (inv.status) {
-                        InvoiceStatus.PAID.name -> khataColors.receivable
-                        InvoiceStatus.PARTIAL.name -> khataColors.warning
-                        else -> khataColors.payable
-                    }
-                    val statusBg = when (inv.status) {
-                        InvoiceStatus.PAID.name -> khataColors.receivableContainer
-                        InvoiceStatus.PARTIAL.name -> khataColors.warningContainer
-                        else -> khataColors.payableContainer
-                    }
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 16.dp,
-                        onClick = { editingInvoiceId = inv.id; showEditor = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(inv.invoiceNumber, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                Text(inv.partyName, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "${DateUtils.formatShortDate(inv.issueDate)} • ${if (inv.isGst) "GST" else "Non-GST"} • ${inv.invoiceType.replace("_", " ")}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(MoneyUtils.formatRupees(inv.grandTotalPaise), style = KhataNumericTypography.rowAmount)
-                                Spacer(Modifier.height(4.dp))
-                                StatusPill(text = inv.status, color = statusColor, containerColor = statusBg)
-                            }
+        KhataPullToRefreshBox(
+            onRefresh = {},
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (invoices.isEmpty()) {
+                EmptyStateView(
+                    icon = Icons.Outlined.Receipt,
+                    title = "No bills or invoices yet",
+                    subtitle = "Create GST or Non-GST Cash and Credit bills. Unpaid credit bills can link directly to your customer's ledger without creating duplicates on edit.",
+                    actionLabel = "+ Create First Invoice",
+                    onAction = { editingInvoiceId = null; showEditor = true }
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("billing_screen"),
+                    contentPadding = PaddingValues(
+                        start = KhataTokens.ScreenPadding,
+                        end = KhataTokens.ScreenPadding,
+                        top = KhataTokens.SpaceSm,
+                        bottom = 96.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    itemsIndexed(invoices, key = { _, it -> it.id }) { index, inv ->
+                        val statusColor = when (inv.status) {
+                            InvoiceStatus.PAID.name -> khataColors.receivable
+                            InvoiceStatus.PARTIAL.name -> khataColors.warning
+                            else -> khataColors.payable
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.generateInvoicePdf(inv.id) { pdf ->
-                                        CommunicationUtils.shareFile(context, pdf, "application/pdf", "Share Invoice ${inv.invoiceNumber}")
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        val statusBg = when (inv.status) {
+                            InvoiceStatus.PAID.name -> khataColors.receivableContainer
+                            InvoiceStatus.PARTIAL.name -> khataColors.warningContainer
+                            else -> khataColors.payableContainer
+                        }
+                        GlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .staggeredReveal(index.coerceAtMost(8))
+                                .springScrollReveal()
+                                .animateItem(placementSpec = KhataMotion.listPlacementSpring),
+                            cornerRadius = KhataTokens.CardRadius,
+                            onClick = { editingInvoiceId = inv.id; showEditor = true }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Share PDF", style = MaterialTheme.typography.labelSmall)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(inv.invoiceNumber, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                    Text(inv.partyName, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "${DateUtils.formatShortDate(inv.issueDate)} • ${if (inv.isGst) "GST" else "Non-GST"} • ${inv.invoiceType.replace("_", " ")}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(MoneyUtils.formatRupees(inv.grandTotalPaise), style = KhataNumericTypography.rowAmount)
+                                    Spacer(Modifier.height(KhataTokens.SpaceXs))
+                                    StatusPill(text = inv.status, color = statusColor, containerColor = statusBg)
+                                }
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.generateInvoicePdf(inv.id) { pdf ->
-                                        viewModel.pdfGenerator.printPdfFile(context, pdf, inv.invoiceNumber)
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(KhataTokens.SpaceSm),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Print", style = MaterialTheme.typography.labelSmall)
-                            }
-                            Spacer(Modifier.weight(1f))
-                            IconButton(onClick = { viewModel.deleteInvoice(inv.id) }) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "Delete Invoice", tint = MaterialTheme.colorScheme.error)
+                                val pdfInteraction = remember { MutableInteractionSource() }
+                                val printInteraction = remember { MutableInteractionSource() }
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.generateInvoicePdf(inv.id) { pdf ->
+                                            CommunicationUtils.shareFile(context, pdf, "application/pdf", "Share Invoice ${inv.invoiceNumber}")
+                                        }
+                                    },
+                                    interactionSource = pdfInteraction,
+                                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.pressScale(pdfInteraction)
+                                ) {
+                                    Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Share PDF", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.generateInvoicePdf(inv.id) { pdf ->
+                                            viewModel.pdfGenerator.printPdfFile(context, pdf, inv.invoiceNumber)
+                                        }
+                                    },
+                                    interactionSource = printInteraction,
+                                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.pressScale(printInteraction)
+                                ) {
+                                    Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Print", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        invoicePendingDelete = inv
+                                    },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Delete Invoice", tint = MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                     }
@@ -219,6 +273,32 @@ fun BillingScreen(
             activeParties = activeParties,
             products = products,
             onDismiss = { showEditor = false }
+        )
+    }
+
+    invoicePendingDelete?.let { inv ->
+        AlertDialog(
+            onDismissRequest = { invoicePendingDelete = null },
+            modifier = Modifier.springScaleEntrance(),
+            title = { Text("Delete Invoice ${inv.invoiceNumber}?") },
+            text = {
+                Text(
+                    "This removes invoice ${inv.invoiceNumber} for ${inv.partyName} (${MoneyUtils.formatRupees(inv.grandTotalPaise)}). Any linked ledger entry will also be removed."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.deleteInvoice(inv.id)
+                        invoicePendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { invoicePendingDelete = null }) { Text("Cancel") }
+            }
         )
     }
 }
@@ -245,6 +325,7 @@ private fun InvoiceEditorDialog(
     var linkToLedger by remember { mutableStateOf(true) }
     var existingEntity by remember { mutableStateOf<InvoiceEntity?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
 
     val draftItems = remember { mutableStateListOf(DraftLineItem()) }
 
@@ -298,8 +379,10 @@ private fun InvoiceEditorDialog(
     val discountPaise = MoneyUtils.parseRupeesToPaise(discountStr)?.coerceAtLeast(0L) ?: 0L
     val grandTotal = (computedSubtotal + computedTax - discountPaise).coerceAtLeast(0L)
 
+    val haptic = LocalHapticFeedback.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.springScaleEntrance(),
         title = { Text(if (editingInvoiceId == null) "New Bill / Invoice" else "Edit $invoiceNumber") },
         text = {
             Column(
@@ -446,15 +529,18 @@ private fun InvoiceEditorDialog(
                                     DropdownMenuItem(
                                         text = { Text("${prod.name} (${MoneyUtils.formatRupees(prod.sellingPricePaise)})") },
                                         onClick = {
-                                            draftItems.add(
-                                                DraftLineItem(
-                                                    productId = prod.id,
-                                                    description = prod.name,
-                                                    qtyStr = "1",
-                                                    priceStr = MoneyUtils.paiseToPlainRupees(prod.sellingPricePaise),
-                                                    taxPercentStr = if (isGst) "18" else "0"
-                                                )
+                                            val newDraft = DraftLineItem(
+                                                productId = prod.id,
+                                                description = prod.name,
+                                                qtyStr = "1",
+                                                priceStr = MoneyUtils.paiseToPlainRupees(prod.sellingPricePaise),
+                                                taxPercentStr = if (isGst) "18" else "0"
                                             )
+                                            if (draftItems.size == 1 && draftItems[0].description.isBlank() && draftItems[0].priceStr.isBlank()) {
+                                                draftItems[0] = newDraft
+                                            } else {
+                                                draftItems.add(newDraft)
+                                            }
                                             prodMenu = false
                                         }
                                     )
@@ -516,19 +602,71 @@ private fun InvoiceEditorDialog(
         },
         confirmButton = {
             Button(
+                enabled = !isSaving,
                 onClick = {
-                    val builtItems = draftItems.mapNotNull { d ->
+                    if (isSaving) return@Button
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    val trimmedInvNo = invoiceNumber.trim()
+                    if (trimmedInvNo.isBlank()) {
+                        errorMsg = "Invoice number cannot be empty."
+                        return@Button
+                    }
+                    if (isGst) {
+                        ValidationUtils.validateOptionalGstin(customerGstin)?.let {
+                            errorMsg = it
+                            return@Button
+                        }
+                    }
+                    if (discountStr.isNotBlank()) {
+                        val parsedDisc = MoneyUtils.parseRupeesToPaise(discountStr)
+                        if (parsedDisc == null || parsedDisc < 0L) {
+                            errorMsg = "Enter a valid non-negative discount amount."
+                            return@Button
+                        }
+                    }
+                    if (paidStr.isNotBlank()) {
+                        val parsedPaid = MoneyUtils.parseRupeesToPaise(paidStr)
+                        if (parsedPaid == null || parsedPaid < 0L) {
+                            errorMsg = "Enter a valid non-negative paid amount."
+                            return@Button
+                        }
+                    }
+                    val builtItems = mutableListOf<InvoiceItemEntity>()
+                    for ((idx, d) in draftItems.withIndex()) {
                         val desc = d.description.trim()
+                        val isRowUntouched = desc.isEmpty() && d.priceStr.isBlank()
+                        if (isRowUntouched) continue
                         val q = MoneyUtils.parseQuantityToMilliUnits(d.qtyStr)
                         val p = MoneyUtils.parseRupeesToPaise(d.priceStr)
-                        if (desc.isEmpty() || q == null || q <= 0L || p == null || p < 0L) null
-                        else InvoiceItemEntity(
-                            invoiceId = existingEntity?.id ?: 0L,
-                            productId = d.productId,
-                            description = desc,
-                            quantityMilliUnits = q,
-                            unitPricePaise = p,
-                            taxRateBps = if (isGst) (MoneyUtils.parsePercentToBps(d.taxPercentStr) ?: 0) else 0
+                        if (desc.isEmpty()) {
+                            errorMsg = "Item #${idx + 1} is missing a description."
+                            return@Button
+                        }
+                        if (q == null || q <= 0L) {
+                            errorMsg = "Item #${idx + 1} needs a valid quantity greater than 0."
+                            return@Button
+                        }
+                        if (p == null || p < 0L) {
+                            errorMsg = "Item #${idx + 1} needs a valid non-negative rate."
+                            return@Button
+                        }
+                        val taxBps = if (isGst) {
+                            val parsedTax = MoneyUtils.parsePercentToBps(d.taxPercentStr)
+                            if (parsedTax == null || parsedTax < 0 || parsedTax > 10_000) {
+                                errorMsg = "Item #${idx + 1} needs a valid GST % (0–100)."
+                                return@Button
+                            }
+                            parsedTax
+                        } else 0
+                        builtItems.add(
+                            InvoiceItemEntity(
+                                invoiceId = existingEntity?.id ?: 0L,
+                                productId = d.productId,
+                                description = desc,
+                                quantityMilliUnits = q,
+                                unitPricePaise = p,
+                                taxRateBps = taxBps
+                            )
                         )
                     }
                     if (builtItems.isEmpty()) {
@@ -539,26 +677,40 @@ private fun InvoiceEditorDialog(
                     else MoneyUtils.parseRupeesToPaise(paidStr)?.coerceAtLeast(0L) ?: 0L
 
                     val entity = (existingEntity ?: InvoiceEntity(
-                        invoiceNumber = invoiceNumber.trim().ifBlank { "INV-0001" },
+                        invoiceNumber = trimmedInvNo,
                         partyId = selectedPartyId,
                         partyName = customPartyName.trim().ifBlank { "Walk-in Customer" }
                     )).copy(
-                        invoiceNumber = invoiceNumber.trim().ifBlank { "INV-0001" },
+                        invoiceNumber = trimmedInvNo,
                         partyId = selectedPartyId,
                         partyName = customPartyName.trim().ifBlank { "Walk-in Customer" },
                         invoiceType = invoiceType.name,
                         isGst = isGst,
-                        customerGstin = customerGstin.trim(),
+                        customerGstin = customerGstin.trim().uppercase(),
                         discountPaise = discountPaise,
                         paidAmountPaise = paidPaise,
                         notes = notes.trim()
                     )
-                    viewModel.saveInvoice(entity, builtItems, linkToLedger) { onDismiss() }
+                    errorMsg = null
+                    isSaving = true
+                    viewModel.saveInvoice(
+                        invoice = entity,
+                        items = builtItems,
+                        linkToLedger = linkToLedger,
+                        onSaved = {
+                            isSaving = false
+                            onDismiss()
+                        },
+                        onError = { err ->
+                            isSaving = false
+                            errorMsg = err
+                        }
+                    )
                 }
-            ) { Text("Save Invoice") }
+            ) { Text(if (isSaving) "Saving..." else "Save Invoice") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(enabled = !isSaving, onClick = onDismiss) { Text("Cancel") }
         }
     )
 }

@@ -22,6 +22,7 @@ import com.example.data.local.entity.TransactionEntity
 import com.example.data.local.entity.TransactionType
 import com.example.util.DateUtils
 import com.example.util.MoneyUtils
+import com.example.util.ValidationUtils
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import org.json.JSONObject
@@ -60,6 +61,16 @@ sealed class SaveTransactionResult {
     data class Success(val transactionId: Long) : SaveTransactionResult()
     data class DuplicateDetected(val existingId: Long, val message: String) : SaveTransactionResult()
     data class ValidationError(val message: String) : SaveTransactionResult()
+}
+
+sealed class SettleAccountResult {
+    data class Settled(
+        val transactionId: Long,
+        val settledAmountPaise: Long,
+        val wasReceivable: Boolean
+    ) : SettleAccountResult()
+    data object AlreadySettled : SettleAccountResult()
+    data class Error(val message: String) : SettleAccountResult()
 }
 
 class LedgerRepository(private val db: KhataProDatabase) {
@@ -215,34 +226,74 @@ class LedgerRepository(private val db: KhataProDatabase) {
 
     suspend fun saveParty(party: PartyEntity): Long = db.withTransaction {
         val now = System.currentTimeMillis()
-        require(party.name.isNotBlank()) { "Party name cannot be empty." }
-        if (party.id == 0L) {
-            val insertedId = partyDao.insertParty(party.copy(createdAt = now, updatedAt = now))
+        val trimmedName = party.name.trim()
+        require(trimmedName.isNotBlank()) { "Account name cannot be empty." }
+        require(party.type == PartyType.CUSTOMER.name || party.type == PartyType.SUPPLIER.name) {
+            "Invalid account type."
+        }
+        val trimmedPhone = party.phone.trim()
+        ValidationUtils.validateOptionalPhone(trimmedPhone)?.let { throw IllegalArgumentException(it) }
+        ValidationUtils.validateSignedAmountPaise(party.openingBalancePaise)?.let { throw IllegalArgumentException(it) }
+
+        // Prevent accidental duplicate accounts within the same PartyType (Customer vs Supplier)
+        val allExisting = partyDao.getAllPartiesOnce()
+        val phoneKey = ValidationUtils.normalizePhoneKey(trimmedPhone)
+        val duplicate = allExisting.firstOrNull { ex ->
+            ex.id != party.id &&
+                ex.type == party.type &&
+                (
+                    ex.name.trim().equals(trimmedName, ignoreCase = true) ||
+                        (phoneKey.length >= 10 && ValidationUtils.normalizePhoneKey(ex.phone) == phoneKey)
+                    )
+        }
+        if (duplicate != null) {
+            val archivedNote = if (duplicate.isArchived) " (currently archived — restore it from the Archived filter)" else ""
+            val matchReason = if (duplicate.name.trim().equals(trimmedName, ignoreCase = true)) {
+                "An account named '${duplicate.name}' already exists$archivedNote."
+            } else {
+                "Phone number '${trimmedPhone}' is already linked to '${duplicate.name}'$archivedNote."
+            }
+            throw IllegalArgumentException(matchReason)
+        }
+
+        val normalizedParty = party.copy(
+            name = trimmedName,
+            phone = trimmedPhone,
+            address = party.address.trim(),
+            category = party.category.trim().ifBlank { "General" }
+        )
+
+        if (normalizedParty.id == 0L) {
+            val insertedId = partyDao.insertParty(normalizedParty.copy(createdAt = now, updatedAt = now))
             auditLogDao.insertLog(
                 AuditLogEntity(
                     entityType = "PARTY",
                     entityId = insertedId,
                     action = "CREATE",
-                    summary = "Added ${party.type.lowercase()} '${party.name}' (Opening: ${MoneyUtils.formatRupees(party.openingBalancePaise, showSign = true)})",
-                    newSnapshotJson = partyToJson(party.copy(id = insertedId))
+                    summary = "Added ${normalizedParty.type.lowercase()} '${normalizedParty.name}' (Opening: ${MoneyUtils.formatRupees(normalizedParty.openingBalancePaise, showSign = true)})",
+                    newSnapshotJson = partyToJson(normalizedParty.copy(id = insertedId))
                 )
             )
             insertedId
         } else {
-            val existing = partyDao.getPartyById(party.id)
-            val updated = party.copy(updatedAt = now)
+            val existing = partyDao.getPartyById(normalizedParty.id)
+                ?: throw IllegalArgumentException("Account no longer exists.")
+            val updated = normalizedParty.copy(
+                createdAt = existing.createdAt,
+                updatedAt = now
+            )
             partyDao.updateParty(updated)
             auditLogDao.insertLog(
                 AuditLogEntity(
                     entityType = "PARTY",
-                    entityId = party.id,
+                    entityId = normalizedParty.id,
                     action = "UPDATE",
-                    summary = "Updated '${party.name}' profile / opening balance",
-                    previousSnapshotJson = existing?.let { partyToJson(it) } ?: "",
+                    summary = "Updated '${normalizedParty.name}' profile / opening balance",
+                    previousSnapshotJson = partyToJson(existing),
                     newSnapshotJson = partyToJson(updated)
                 )
             )
-            party.id
+            normalizedParty.id
         }
     }
 
@@ -261,6 +312,9 @@ class LedgerRepository(private val db: KhataProDatabase) {
 
     suspend fun updatePartyNextDueDate(partyId: Long, nextDueDate: Long?) = db.withTransaction {
         val party = partyDao.getPartyById(partyId) ?: return@withTransaction
+        if (nextDueDate != null) {
+            ValidationUtils.validateTimestamp(nextDueDate)?.let { throw IllegalArgumentException(it) }
+        }
         partyDao.updateNextDueDate(partyId, nextDueDate)
         val label = nextDueDate?.let { DateUtils.formatShortDate(it) } ?: "Cleared"
         auditLogDao.insertLog(
@@ -273,15 +327,71 @@ class LedgerRepository(private val db: KhataProDatabase) {
         )
     }
 
+    /**
+     * Atomically computes the live net balance for a party inside a single DB transaction
+     * and inserts an exact balancing entry to bring the account cleanly to ₹0.
+     * Prevents stale-UI or double-tap duplicate settlements.
+     */
+    suspend fun settlePartyAccount(
+        partyId: Long,
+        paymentMethod: PaymentMethod = PaymentMethod.CASH,
+        note: String = ""
+    ): SettleAccountResult = db.withTransaction {
+        val summary = partyDao.getPartyWithSummaryOnce(partyId)
+            ?: return@withTransaction SettleAccountResult.Error("Account not found.")
+        val liveNetBalance = summary.netBalancePaise
+        if (liveNetBalance == 0L) {
+            return@withTransaction SettleAccountResult.AlreadySettled
+        }
+
+        val wasReceivable = liveNetBalance > 0L
+        val balancingType = if (wasReceivable) TransactionType.YOU_GOT else TransactionType.YOU_GAVE
+        val balancingAmount = abs(liveNetBalance)
+        val now = System.currentTimeMillis()
+        val settlementTxn = TransactionEntity(
+            partyId = partyId,
+            type = balancingType.name,
+            amountPaise = balancingAmount,
+            timestamp = now,
+            description = "Account Settled",
+            note = note.trim().ifBlank { "Full settlement — no money receivable or payable" },
+            paymentMethod = paymentMethod.name,
+            category = "Settlement",
+            isDeleted = false,
+            deletedAt = null,
+            createdAt = now,
+            updatedAt = now
+        )
+        val txnId = transactionDao.insertTransaction(settlementTxn)
+        partyDao.updateNextDueDate(partyId, null, now)
+        auditLogDao.insertLog(
+            AuditLogEntity(
+                entityType = "TRANSACTION",
+                entityId = txnId,
+                action = "SETTLE",
+                summary = "Settled '${summary.party.name}' to ₹0 (${if (wasReceivable) "Received" else "Paid"} ${MoneyUtils.formatRupees(balancingAmount)} via ${paymentMethod.displayName})",
+                newSnapshotJson = transactionToJson(settlementTxn.copy(id = txnId))
+            )
+        )
+        SettleAccountResult.Settled(
+            transactionId = txnId,
+            settledAmountPaise = balancingAmount,
+            wasReceivable = wasReceivable
+        )
+    }
+
     suspend fun deleteParty(partyId: Long) = db.withTransaction {
-        val party = partyDao.getPartyById(partyId) ?: return@withTransaction
+        val summary = partyDao.getPartyWithSummaryOnce(partyId) ?: return@withTransaction
+        val party = summary.party
+        // Cleanly unlink invoices so no dangling partyId references remain
+        invoiceDao.clearPartyLink(partyId)
         partyDao.deleteParty(party)
         auditLogDao.insertLog(
             AuditLogEntity(
                 entityType = "PARTY",
                 entityId = partyId,
                 action = "DELETE",
-                summary = "Deleted party '${party.name}' and its ledger entries",
+                summary = "Deleted party '${party.name}' (${summary.transactionCount} entries, final balance ${MoneyUtils.formatRupees(summary.netBalancePaise, showSign = true)})",
                 previousSnapshotJson = partyToJson(party)
             )
         )
@@ -299,11 +409,19 @@ class LedgerRepository(private val db: KhataProDatabase) {
         transaction: TransactionEntity,
         allowDuplicateOverride: Boolean = false
     ): SaveTransactionResult {
-        if (transaction.amountPaise <= 0L) {
-            return SaveTransactionResult.ValidationError("Amount must be greater than ₹0.")
+        ValidationUtils.validatePositiveAmountPaise(transaction.amountPaise)?.let {
+            return SaveTransactionResult.ValidationError(it)
         }
-        if (transaction.timestamp <= 0L) {
-            return SaveTransactionResult.ValidationError("Invalid transaction date.")
+        if (transaction.type != TransactionType.YOU_GAVE.name && transaction.type != TransactionType.YOU_GOT.name) {
+            return SaveTransactionResult.ValidationError("Invalid transaction direction.")
+        }
+        ValidationUtils.validateTimestamp(transaction.timestamp)?.let {
+            return SaveTransactionResult.ValidationError(it)
+        }
+        transaction.dueDate?.let { due ->
+            ValidationUtils.validateTimestamp(due)?.let {
+                return SaveTransactionResult.ValidationError("Invalid due date: $it")
+            }
         }
         return db.withTransaction {
             val party = partyDao.getPartyById(transaction.partyId)
@@ -326,7 +444,19 @@ class LedgerRepository(private val db: KhataProDatabase) {
             }
 
             val now = System.currentTimeMillis()
-            val clean = transaction.copy(id = 0L, createdAt = now, updatedAt = now, isDeleted = false, deletedAt = null)
+            val normalizedMethod = PaymentMethod.fromString(transaction.paymentMethod).name
+            val clean = transaction.copy(
+                id = 0L,
+                description = transaction.description.trim(),
+                note = transaction.note.trim(),
+                paymentMethod = normalizedMethod,
+                referenceNumber = transaction.referenceNumber.trim(),
+                category = transaction.category.trim(),
+                createdAt = now,
+                updatedAt = now,
+                isDeleted = false,
+                deletedAt = null
+            )
             val id = transactionDao.insertTransaction(clean)
             auditLogDao.insertLog(
                 AuditLogEntity(
@@ -342,15 +472,34 @@ class LedgerRepository(private val db: KhataProDatabase) {
     }
 
     suspend fun updateTransaction(updated: TransactionEntity): SaveTransactionResult {
-        if (updated.amountPaise <= 0L) {
-            return SaveTransactionResult.ValidationError("Amount must be greater than ₹0.")
+        ValidationUtils.validatePositiveAmountPaise(updated.amountPaise)?.let {
+            return SaveTransactionResult.ValidationError(it)
+        }
+        if (updated.type != TransactionType.YOU_GAVE.name && updated.type != TransactionType.YOU_GOT.name) {
+            return SaveTransactionResult.ValidationError("Invalid transaction direction.")
+        }
+        ValidationUtils.validateTimestamp(updated.timestamp)?.let {
+            return SaveTransactionResult.ValidationError(it)
+        }
+        updated.dueDate?.let { due ->
+            ValidationUtils.validateTimestamp(due)?.let {
+                return SaveTransactionResult.ValidationError("Invalid due date: $it")
+            }
         }
         return db.withTransaction {
             val existing = transactionDao.getById(updated.id)
                 ?: return@withTransaction SaveTransactionResult.ValidationError("Transaction no longer exists.")
+            if (existing.isDeleted) {
+                return@withTransaction SaveTransactionResult.ValidationError("Cannot edit a deleted transaction. Restore it first.")
+            }
             val party = partyDao.getPartyById(updated.partyId)
+                ?: return@withTransaction SaveTransactionResult.ValidationError("Selected customer/supplier not found.")
 
+            val normalizedMethod = PaymentMethod.fromString(updated.paymentMethod).name
             val diffs = mutableListOf<String>()
+            if (existing.partyId != updated.partyId) {
+                diffs.add("Reassigned to ${party.name}")
+            }
             if (existing.amountPaise != updated.amountPaise) {
                 diffs.add("Amount ${MoneyUtils.formatRupees(existing.amountPaise)} -> ${MoneyUtils.formatRupees(updated.amountPaise)}")
             }
@@ -358,13 +507,23 @@ class LedgerRepository(private val db: KhataProDatabase) {
             if (existing.timestamp != updated.timestamp) {
                 diffs.add("Date ${DateUtils.formatShortDate(existing.timestamp)} -> ${DateUtils.formatShortDate(updated.timestamp)}")
             }
-            if (existing.paymentMethod != updated.paymentMethod) diffs.add("Method ${existing.paymentMethod} -> ${updated.paymentMethod}")
-            if (existing.note != updated.note) diffs.add("Note updated")
-            if (existing.description != updated.description) diffs.add("Description updated")
-            if (existing.referenceNumber != updated.referenceNumber) diffs.add("Reference updated")
+            if (existing.paymentMethod != normalizedMethod) diffs.add("Method ${existing.paymentMethod} -> $normalizedMethod")
+            if (existing.note != updated.note.trim()) diffs.add("Note updated")
+            if (existing.description != updated.description.trim()) diffs.add("Description updated")
+            if (existing.referenceNumber != updated.referenceNumber.trim()) diffs.add("Reference updated")
             if (existing.dueDate != updated.dueDate) diffs.add("Due date updated")
 
-            val saved = updated.copy(updatedAt = System.currentTimeMillis())
+            val saved = updated.copy(
+                description = updated.description.trim(),
+                note = updated.note.trim(),
+                paymentMethod = normalizedMethod,
+                referenceNumber = updated.referenceNumber.trim(),
+                category = updated.category.trim(),
+                isDeleted = false,
+                deletedAt = null,
+                createdAt = existing.createdAt,
+                updatedAt = System.currentTimeMillis()
+            )
             transactionDao.updateTransaction(saved)
 
             auditLogDao.insertLog(
@@ -372,7 +531,7 @@ class LedgerRepository(private val db: KhataProDatabase) {
                     entityType = "TRANSACTION",
                     entityId = saved.id,
                     action = "UPDATE",
-                    summary = "${party?.name ?: "Party #${saved.partyId}"}: ${diffs.joinToString("; ").ifBlank { "Updated" }}",
+                    summary = "${party.name}: ${diffs.joinToString("; ").ifBlank { "Updated" }}",
                     previousSnapshotJson = transactionToJson(existing),
                     newSnapshotJson = transactionToJson(saved)
                 )
@@ -419,9 +578,19 @@ class LedgerRepository(private val db: KhataProDatabase) {
     suspend fun recordCommunication(log: CommunicationLogEntity): Long = commLogDao.insertLog(log)
 
     suspend fun generateNextInvoiceNumber(): String {
-        val count = invoiceDao.getInvoiceCount() + 1
         val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-        return "INV-$year-${count.toString().padStart(4, '0')}"
+        val prefix = "INV-$year-"
+        val existingNumbers = invoiceDao.getInvoiceNumbersMatching("$prefix%")
+        val maxSeq = existingNumbers.mapNotNull { num ->
+            num.removePrefix(prefix).toIntOrNull()
+        }.maxOrNull() ?: 0
+        var nextSeq = maxSeq + 1
+        var candidate = "$prefix${nextSeq.toString().padStart(4, '0')}"
+        while (invoiceDao.countByInvoiceNumber(candidate) > 0) {
+            nextSeq++
+            candidate = "$prefix${nextSeq.toString().padStart(4, '0')}"
+        }
+        return candidate
     }
 
     suspend fun getInvoiceWithItems(invoiceId: Long): InvoiceWithItems? {
@@ -436,11 +605,30 @@ class LedgerRepository(private val db: KhataProDatabase) {
         deductInventoryOnNewInvoice: Boolean = true
     ): Long = db.withTransaction {
         require(items.isNotEmpty()) { "Invoice must contain at least one item." }
+        for ((index, item) in items.withIndex()) {
+            require(item.description.isNotBlank()) { "Line item #${index + 1} needs a description." }
+            require(item.quantityMilliUnits > 0L) { "Line item '${item.description}' quantity must be greater than 0." }
+            require(item.unitPricePaise >= 0L && item.unitPricePaise <= ValidationUtils.MAX_AMOUNT_PAISE) {
+                "Line item '${item.description}' has an invalid unit price."
+            }
+            require(item.taxRateBps in 0..10_000) { "Line item '${item.description}' has an invalid tax percentage." }
+        }
+        ValidationUtils.validateOptionalGstin(invoice.customerGstin)?.let {
+            throw IllegalArgumentException(it)
+        }
+        invoice.partyId?.let { pid ->
+            require(partyDao.getPartyById(pid) != null) { "Selected customer account not found." }
+        }
+
+        val resolvedInvoiceNumber = invoice.invoiceNumber.trim().ifBlank { generateNextInvoiceNumber() }
+        require(invoiceDao.countByInvoiceNumber(resolvedInvoiceNumber, excludeId = invoice.id) == 0) {
+            "Invoice number '$resolvedInvoiceNumber' already exists."
+        }
 
         val computedItems = items.map { item ->
             val base = MoneyUtils.calculateLineBasePaise(item.quantityMilliUnits, item.unitPricePaise)
             val tax = if (invoice.isGst) MoneyUtils.calculateTaxPaise(base, item.taxRateBps) else 0L
-            item.copy(lineTotalPaise = base + tax)
+            item.copy(description = item.description.trim(), lineTotalPaise = base + tax)
         }
         val subtotal = items.sumOf { MoneyUtils.calculateLineBasePaise(it.quantityMilliUnits, it.unitPricePaise) }
         val totalTax = if (invoice.isGst) {
@@ -466,6 +654,10 @@ class LedgerRepository(private val db: KhataProDatabase) {
         val existingInvoice = if (!isNew) invoiceDao.getInvoiceById(invoice.id) else null
 
         val baseToSave = invoice.copy(
+            invoiceNumber = resolvedInvoiceNumber,
+            partyName = invoice.partyName.trim().ifBlank { "Walk-in Customer" },
+            customerGstin = invoice.customerGstin.trim().uppercase(),
+            notes = invoice.notes.trim(),
             subtotalPaise = subtotal,
             discountPaise = safeDiscount,
             taxPaise = totalTax,
@@ -584,17 +776,27 @@ class LedgerRepository(private val db: KhataProDatabase) {
     }
 
     suspend fun saveProduct(product: ProductEntity): Long = db.withTransaction {
-        require(product.name.isNotBlank()) { "Product name cannot be empty." }
+        val trimmedName = product.name.trim()
+        require(trimmedName.isNotBlank()) { "Product name cannot be empty." }
+        require(product.purchasePricePaise in 0L..ValidationUtils.MAX_AMOUNT_PAISE) { "Invalid purchase price." }
+        require(product.sellingPricePaise in 0L..ValidationUtils.MAX_AMOUNT_PAISE) { "Invalid selling price." }
+        require(product.availableQtyMilliUnits >= 0L) { "Stock quantity cannot be negative." }
+        require(product.lowStockThresholdMilliUnits >= 0L) { "Low stock threshold cannot be negative." }
         val now = System.currentTimeMillis()
-        if (product.id == 0L) {
-            val id = inventoryDao.insertProduct(product.copy(createdAt = now, updatedAt = now))
-            if (product.availableQtyMilliUnits > 0L) {
+        val clean = product.copy(
+            name = trimmedName,
+            sku = product.sku.trim(),
+            unit = product.unit.trim().ifBlank { "pcs" }
+        )
+        if (clean.id == 0L) {
+            val id = inventoryDao.insertProduct(clean.copy(createdAt = now, updatedAt = now))
+            if (clean.availableQtyMilliUnits > 0L) {
                 inventoryDao.insertMovement(
                     StockMovementEntity(
                         productId = id,
                         movementType = StockMovementType.ADJUSTMENT_IN.name,
-                        deltaMilliUnits = product.availableQtyMilliUnits,
-                        unitPricePaise = product.purchasePricePaise,
+                        deltaMilliUnits = clean.availableQtyMilliUnits,
+                        unitPricePaise = clean.purchasePricePaise,
                         note = "Opening stock",
                         timestamp = now
                     )
@@ -602,8 +804,9 @@ class LedgerRepository(private val db: KhataProDatabase) {
             }
             id
         } else {
-            inventoryDao.updateProduct(product.copy(updatedAt = now))
-            product.id
+            val existing = inventoryDao.getProductById(clean.id)
+            inventoryDao.updateProduct(clean.copy(createdAt = existing?.createdAt ?: now, updatedAt = now))
+            clean.id
         }
     }
 
@@ -615,7 +818,9 @@ class LedgerRepository(private val db: KhataProDatabase) {
         note: String
     ) = db.withTransaction {
         require(quantityMilliUnits > 0L) { "Quantity must be greater than zero." }
-        val product = inventoryDao.getProductById(productId) ?: return@withTransaction
+        require(unitPricePaise in 0L..ValidationUtils.MAX_AMOUNT_PAISE) { "Unit price cannot be negative." }
+        val product = inventoryDao.getProductById(productId)
+            ?: throw IllegalArgumentException("Product not found.")
         val signedDelta = when (movementType) {
             StockMovementType.PURCHASE, StockMovementType.ADJUSTMENT_IN -> quantityMilliUnits
             StockMovementType.SALE, StockMovementType.ADJUSTMENT_OUT -> -quantityMilliUnits
@@ -640,30 +845,45 @@ class LedgerRepository(private val db: KhataProDatabase) {
     }
 
     suspend fun saveCashbookEntry(entry: CashbookEntryEntity): Long = db.withTransaction {
-        require(entry.amountPaise > 0L) { "Amount must be greater than ₹0." }
+        ValidationUtils.validatePositiveAmountPaise(entry.amountPaise)?.let {
+            throw IllegalArgumentException(it)
+        }
+        require(entry.type == CashbookType.CASH_IN.name || entry.type == CashbookType.CASH_OUT.name) {
+            "Invalid cashbook entry type."
+        }
+        ValidationUtils.validateTimestamp(entry.timestamp)?.let {
+            throw IllegalArgumentException(it)
+        }
         val now = System.currentTimeMillis()
-        if (entry.id == 0L) {
-            val id = cashbookDao.insertEntry(entry.copy(createdAt = now, updatedAt = now, isDeleted = false))
+        val clean = entry.copy(
+            category = entry.category.trim().ifBlank { if (entry.type == CashbookType.CASH_IN.name) "Cash Sale" else "Shop Expense" },
+            paymentMethod = PaymentMethod.fromString(entry.paymentMethod).name,
+            description = entry.description.trim()
+        )
+        if (clean.id == 0L) {
+            val id = cashbookDao.insertEntry(clean.copy(createdAt = now, updatedAt = now, isDeleted = false))
             auditLogDao.insertLog(
                 AuditLogEntity(
                     entityType = "CASHBOOK",
                     entityId = id,
                     action = "CREATE",
-                    summary = "${if (entry.type == CashbookType.CASH_IN.name) "Cash In" else "Cash Out"} ${MoneyUtils.formatRupees(entry.amountPaise)} (${entry.category})"
+                    summary = "${if (clean.type == CashbookType.CASH_IN.name) "Cash In" else "Cash Out"} ${MoneyUtils.formatRupees(clean.amountPaise)} (${clean.category})"
                 )
             )
             id
         } else {
-            cashbookDao.updateEntry(entry.copy(updatedAt = now))
+            val existing = cashbookDao.getById(clean.id)
+                ?: throw IllegalArgumentException("Cashbook entry no longer exists.")
+            cashbookDao.updateEntry(clean.copy(createdAt = existing.createdAt, updatedAt = now, isDeleted = false))
             auditLogDao.insertLog(
                 AuditLogEntity(
                     entityType = "CASHBOOK",
-                    entityId = entry.id,
+                    entityId = clean.id,
                     action = "UPDATE",
-                    summary = "Updated Cashbook ${MoneyUtils.formatRupees(entry.amountPaise)} (${entry.category})"
+                    summary = "Updated Cashbook ${MoneyUtils.formatRupees(clean.amountPaise)} (${clean.category})"
                 )
             )
-            entry.id
+            clean.id
         }
     }
 

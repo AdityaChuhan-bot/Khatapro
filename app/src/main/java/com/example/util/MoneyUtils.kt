@@ -24,10 +24,16 @@ object MoneyUtils {
             .replace(",", "")
             .trim()
         if (cleaned.isEmpty()) return null
+        if (cleaned.any { it == 'e' || it == 'E' }) return null
         return try {
             val bd = BigDecimal(cleaned)
             val paise = bd.multiply(BigDecimal(100)).setScale(0, RoundingMode.HALF_UP)
-            paise.longValueExact()
+            val exact = paise.longValueExact()
+            if (exact < -ValidationUtils.MAX_AMOUNT_PAISE || exact > ValidationUtils.MAX_AMOUNT_PAISE) {
+                null
+            } else {
+                exact
+            }
         } catch (_: Exception) {
             null
         }
@@ -125,11 +131,13 @@ object MoneyUtils {
     fun parseQuantityToMilliUnits(input: String): Long? {
         val cleaned = input.trim()
         if (cleaned.isEmpty()) return null
+        if (cleaned.any { it == 'e' || it == 'E' }) return null
         return try {
-            BigDecimal(cleaned)
+            val exact = BigDecimal(cleaned)
                 .multiply(BigDecimal(1000))
                 .setScale(0, RoundingMode.HALF_UP)
                 .longValueExact()
+            if (exact < 0L || exact > 1_000_000_000_000L) null else exact
         } catch (_: Exception) {
             null
         }

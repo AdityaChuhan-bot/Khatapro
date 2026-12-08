@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -53,7 +51,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -64,8 +62,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -75,13 +74,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.entity.CashbookEntryEntity
 import com.example.data.local.entity.CashbookType
 import com.example.data.local.entity.PaymentMethod
+import com.example.ui.components.AnimatedRupeeText
 import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassCard
 import com.example.ui.components.HeroGlassCard
+import com.example.ui.components.KhataPullToRefreshBox
+import com.example.ui.components.KhataTopAppBar
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.KhataMotion
 import com.example.ui.theme.KhataNumericTypography
+import com.example.ui.theme.KhataTokens
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.pressScale
+import com.example.ui.theme.springScaleEntrance
+import com.example.ui.theme.springScrollReveal
+import com.example.ui.theme.staggeredReveal
 import com.example.ui.viewmodel.KhataProViewModel
 import com.example.util.CommunicationUtils
 import com.example.util.DateUtils
@@ -116,6 +124,7 @@ fun CashbookScreen(
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val khataColors = LocalKhataColors.current
     val entries by viewModel.cashbookEntries.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -127,7 +136,7 @@ fun CashbookScreen(
     var editingEntry by remember { mutableStateOf<CashbookEntryEntity?>(null) }
 
     val now = System.currentTimeMillis()
-    val startOfToday = remember(entries.size) { DateUtils.startOfTodayMillis(now) }
+    val startOfToday = DateUtils.startOfTodayMillis(now)
 
     val allTimeIn = remember(entries) {
         entries.filter { it.type == CashbookType.CASH_IN.name }.sumOf { it.amountPaise }
@@ -188,35 +197,27 @@ fun CashbookScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Daily Cashbook", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            text = "Shop Cash In / Cash Out Register",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("cashbook_back")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
+            KhataTopAppBar(
+                title = "Daily Cashbook",
+                subtitle = "Shop Cash In / Cash Out Register",
+                onBack = onNavigateBack,
+                backTestTag = "cashbook_back",
                 actions = {
                     IconButton(
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             viewModel.exportCashbookCsv(fromMillis = periodFromMillis) { file ->
                                 CommunicationUtils.shareFile(
                                     context = context,
                                     file = file,
                                     mimeType = "text/csv",
-                                    chooserTitle = "KhataPro Cashbook (${selectedPeriod.label})"
+                                    chooserTitle = "Khata Pro Cashbook (${selectedPeriod.label})"
                                 )
                             }
                         },
-                        modifier = Modifier.testTag("cashbook_export_csv")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("cashbook_export_csv")
                     ) {
                         Icon(Icons.Outlined.Share, contentDescription = "Export Cashbook CSV")
                     }
@@ -225,68 +226,85 @@ fun CashbookScreen(
         },
         bottomBar = {
             Surface(
-                tonalElevation = 6.dp,
-                shadowElevation = 10.dp,
                 color = MaterialTheme.colorScheme.surface
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            editingEntry = null
-                            editorType = CashbookType.CASH_OUT
-                        },
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                            .testTag("cashbook_cash_out_btn"),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = khataColors.payable,
-                            contentColor = Color.White
-                        )
+                            .fillMaxWidth()
+                            .padding(horizontal = KhataTokens.ScreenPadding, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(KhataTokens.SpaceMd)
                     ) {
-                        Icon(Icons.Default.Remove, contentDescription = "Cash Out", modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("CASH OUT", fontWeight = FontWeight.Bold)
-                    }
-                    Button(
-                        onClick = {
-                            editingEntry = null
-                            editorType = CashbookType.CASH_IN
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                            .testTag("cashbook_cash_in_btn"),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = khataColors.receivable,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Cash In", modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("CASH IN", fontWeight = FontWeight.Bold)
+                        val outInteraction = remember { MutableInteractionSource() }
+                        val inInteraction = remember { MutableInteractionSource() }
+                        Button(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                editingEntry = null
+                                editorType = CashbookType.CASH_OUT
+                            },
+                            interactionSource = outInteraction,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(KhataTokens.ButtonHeight)
+                                .pressScale(outInteraction)
+                                .testTag("cashbook_cash_out_btn"),
+                            shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = khataColors.payable,
+                                contentColor = khataColors.onAction
+                            )
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = "Cash Out", modifier = Modifier.size(KhataTokens.IconSizeSm))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Cash Out", fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                editingEntry = null
+                                editorType = CashbookType.CASH_IN
+                            },
+                            interactionSource = inInteraction,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(KhataTokens.ButtonHeight)
+                                .pressScale(inInteraction)
+                                .testTag("cashbook_cash_in_btn"),
+                            shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = khataColors.receivable,
+                                contentColor = khataColors.onAction
+                            )
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Cash In", modifier = Modifier.size(KhataTokens.IconSizeSm))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Cash In", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
         }
     ) { innerPadding ->
-        LazyColumn(
+        KhataPullToRefreshBox(
+            onRefresh = {},
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(innerPadding)
+        ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = KhataTokens.ScreenPadding,
+                end = KhataTokens.ScreenPadding,
+                top = KhataTokens.SpaceSm,
+                bottom = KhataTokens.SpaceXl
+            ),
+            verticalArrangement = Arrangement.spacedBy(KhataTokens.SpaceMd)
         ) {
             item {
-                HeroGlassCard {
+                HeroGlassCard(modifier = Modifier.staggeredReveal(0)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -296,18 +314,20 @@ fun CashbookScreen(
                             Text(
                                 text = "CASH IN HAND (ALL TIME)",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.78f)
+                                color = khataColors.onHeroMuted
                             )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = MoneyUtils.formatRupees(allTimeCashInHand, showSign = allTimeCashInHand < 0),
+                            Spacer(Modifier.height(KhataTokens.SpaceXs))
+                            AnimatedRupeeText(
+                                paise = allTimeCashInHand,
                                 style = KhataNumericTypography.heroAmount,
-                                color = Color.White
+                                color = khataColors.onHero,
+                                showSign = allTimeCashInHand < 0,
+                                animateOnFirstLoad = true
                             )
                         }
                         Surface(
-                            color = Color.White.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(14.dp)
+                            color = khataColors.heroSurfaceOverlay,
+                            shape = RoundedCornerShape(KhataTokens.CardRadius)
                         ) {
                             Column(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -316,20 +336,22 @@ fun CashbookScreen(
                                 Text(
                                     text = "Online / UPI",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.75f)
+                                    color = khataColors.onHeroMuted
                                 )
-                                Text(
-                                    text = MoneyUtils.formatRupees(allTimeOnlineNet, showSign = allTimeOnlineNet < 0),
+                                AnimatedRupeeText(
+                                    paise = allTimeOnlineNet,
                                     style = KhataNumericTypography.rowAmount,
-                                    color = Color.White
+                                    color = khataColors.onHero,
+                                    showSign = allTimeOnlineNet < 0,
+                                    animateOnFirstLoad = true
                                 )
                             }
                         }
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.16f))
-                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = khataColors.heroBorder)
+                    Spacer(Modifier.height(KhataTokens.SpaceMd))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -339,37 +361,43 @@ fun CashbookScreen(
                             Text(
                                 text = "Today's In",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.75f)
+                                color = khataColors.heroPlatinum
                             )
-                            Text(
-                                text = "+${MoneyUtils.formatRupees(todayIn)}",
+                            AnimatedRupeeText(
+                                paise = todayIn,
                                 style = KhataNumericTypography.cardAmount,
-                                color = Color(0xFF6EE7B7)
+                                color = khataColors.heroPositive,
+                                showSign = todayIn > 0,
+                                animateOnFirstLoad = true
                             )
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
                                 text = "Today's Out",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.75f)
+                                color = khataColors.heroPlatinum
                             )
-                            Text(
-                                text = "-${MoneyUtils.formatRupees(todayOut)}",
+                            AnimatedRupeeText(
+                                paise = -todayOut,
                                 style = KhataNumericTypography.cardAmount,
-                                color = Color(0xFFFCA5A5)
+                                color = khataColors.heroNegative,
+                                showSign = todayOut > 0,
+                                animateOnFirstLoad = true
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
                                 text = "Total Balance",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.75f)
+                                color = khataColors.onHeroMuted
                             )
                             val overallNet = allTimeIn - allTimeOut
-                            Text(
-                                text = MoneyUtils.formatRupees(overallNet, showSign = overallNet < 0),
+                            AnimatedRupeeText(
+                                paise = overallNet,
                                 style = KhataNumericTypography.cardAmount,
-                                color = Color.White
+                                color = khataColors.onHero,
+                                showSign = overallNet < 0,
+                                animateOnFirstLoad = true
                             )
                         }
                     }
@@ -406,7 +434,7 @@ fun CashbookScreen(
             }
 
             item {
-                GlassCard(cornerRadius = 16.dp) {
+                GlassCard(cornerRadius = KhataTokens.CardRadius, modifier = Modifier.staggeredReveal(1)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -418,10 +446,11 @@ fun CashbookScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text(
-                                text = MoneyUtils.formatRupees(filteredIn),
+                            AnimatedRupeeText(
+                                paise = filteredIn,
                                 style = KhataNumericTypography.rowAmount,
-                                color = khataColors.receivable
+                                color = khataColors.receivable,
+                                animateOnFirstLoad = true
                             )
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -430,10 +459,11 @@ fun CashbookScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text(
-                                text = MoneyUtils.formatRupees(filteredOut),
+                            AnimatedRupeeText(
+                                paise = filteredOut,
                                 style = KhataNumericTypography.rowAmount,
-                                color = khataColors.payable
+                                color = khataColors.payable,
+                                animateOnFirstLoad = true
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
@@ -443,10 +473,12 @@ fun CashbookScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text(
-                                text = MoneyUtils.formatRupees(net, showSign = true),
+                            AnimatedRupeeText(
+                                paise = net,
                                 style = KhataNumericTypography.rowAmount,
-                                color = if (net >= 0) khataColors.receivable else khataColors.payable
+                                color = if (net >= 0) khataColors.receivable else khataColors.payable,
+                                showSign = true,
+                                animateOnFirstLoad = true
                             )
                         }
                     }
@@ -458,18 +490,27 @@ fun CashbookScreen(
                     EmptyStateView(
                         icon = Icons.Outlined.AccountBalanceWallet,
                         title = "No Cashbook Entries",
-                        subtitle = "Record daily cash sales, counter receipts, rent, staff wages, and shop expenses using the CASH IN and CASH OUT buttons below."
+                        subtitle = "Record daily cash sales, counter receipts, rent, staff wages, and shop expenses.",
+                        actionLabel = "+ Add Cash In",
+                        onAction = {
+                            editingEntry = null
+                            editorType = CashbookType.CASH_IN
+                        }
                     )
                 }
             } else {
                 items(filteredEntries, key = { it.id }) { entry ->
                     CashbookEntryRow(
                         entry = entry,
+                        modifier = Modifier
+                            .springScrollReveal()
+                            .animateItem(placementSpec = KhataMotion.listPlacementSpring),
                         onEdit = {
                             editingEntry = entry
                             editorType = runCatching { CashbookType.valueOf(entry.type) }.getOrDefault(CashbookType.CASH_IN)
                         },
                         onDelete = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             viewModel.deleteCashbookEntry(entry.id) { deletedId ->
                                 scope.launch {
                                     val result = snackbarHostState.showSnackbar(
@@ -487,6 +528,7 @@ fun CashbookScreen(
                 }
             }
         }
+        }
     }
 
     editorType?.let { type ->
@@ -497,11 +539,16 @@ fun CashbookScreen(
                 editorType = null
                 editingEntry = null
             },
-            onSave = { entity ->
-                viewModel.saveCashbookEntry(entity) {
-                    editorType = null
-                    editingEntry = null
-                }
+            onSave = { entity, onResult ->
+                viewModel.saveCashbookEntry(
+                    entry = entity,
+                    onSaved = {
+                        onResult(null)
+                        editorType = null
+                        editingEntry = null
+                    },
+                    onError = { err -> onResult(err) }
+                )
             }
         )
     }
@@ -511,7 +558,8 @@ fun CashbookScreen(
 private fun CashbookEntryRow(
     entry: CashbookEntryEntity,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val khataColors = LocalKhataColors.current
     val isCashIn = entry.type == CashbookType.CASH_IN.name
@@ -520,9 +568,9 @@ private fun CashbookEntryRow(
     val modeName = PaymentMethod.fromString(entry.paymentMethod).displayName
 
     GlassCard(
-        cornerRadius = 16.dp,
+        cornerRadius = KhataTokens.CardRadius,
         onClick = onEdit,
-        modifier = Modifier.testTag("cashbook_entry_${entry.id}")
+        modifier = modifier.testTag("cashbook_entry_${entry.id}")
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -578,13 +626,13 @@ private fun CashbookEntryRow(
                 )
                 IconButton(
                     onClick = onDelete,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Delete,
                         contentDescription = "Delete cashbook entry",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(KhataTokens.IconSizeSm)
                     )
                 }
             }
@@ -598,7 +646,7 @@ private fun CashbookEntryEditorDialog(
     initialType: CashbookType,
     existingEntry: CashbookEntryEntity?,
     onDismiss: () -> Unit,
-    onSave: (CashbookEntryEntity) -> Unit
+    onSave: (CashbookEntryEntity, onResult: (String?) -> Unit) -> Unit
 ) {
     val khataColors = LocalKhataColors.current
     var type by remember { mutableStateOf(initialType) }
@@ -619,11 +667,14 @@ private fun CashbookEntryEditorDialog(
     var description by remember { mutableStateOf(existingEntry?.description ?: "") }
     var timestamp by remember { mutableLongStateOf(existingEntry?.timestamp ?: System.currentTimeMillis()) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
 
     val isCashIn = type == CashbookType.CASH_IN
+    val haptic = LocalHapticFeedback.current
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        modifier = Modifier.springScaleEntrance(),
         title = {
             Text(
                 text = when {
@@ -727,12 +778,17 @@ private fun CashbookEntryEditorDialog(
         },
         confirmButton = {
             Button(
+                enabled = !isSaving,
                 onClick = {
+                    if (isSaving) return@Button
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     val paise = MoneyUtils.parseRupeesToPaise(amountStr)
                     if (paise == null || paise <= 0L) {
                         errorText = "Enter a valid amount greater than ₹0"
                         return@Button
                     }
+                    isSaving = true
+                    errorText = null
                     onSave(
                         (existingEntry ?: CashbookEntryEntity(
                             type = type.name,
@@ -745,19 +801,22 @@ private fun CashbookEntryEditorDialog(
                             description = description.trim(),
                             timestamp = timestamp
                         )
-                    )
+                    ) { err ->
+                        isSaving = false
+                        if (err != null) errorText = err
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isCashIn) khataColors.receivable else khataColors.payable,
-                    contentColor = Color.White
+                    contentColor = khataColors.onAction
                 ),
                 modifier = Modifier.testTag("cashbook_save_btn")
             ) {
-                Text("Save Entry")
+                Text(if (isSaving) "Saving..." else "Save Entry")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(enabled = !isSaving, onClick = onDismiss) { Text("Cancel") }
         }
     )
 }

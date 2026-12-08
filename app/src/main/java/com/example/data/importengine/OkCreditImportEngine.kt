@@ -920,7 +920,8 @@ class OkCreditImportEngine(
 
             for (table in partyTables) {
                 val defaultType = if (table.lowercase(Locale.US).contains("supplier")) PartyType.SUPPLIER else PartyType.CUSTOMER
-                sqlite.rawQuery("SELECT * FROM \"$table\"", null).use { c ->
+                val safeTable = table.replace("\"", "\"\"")
+                sqlite.rawQuery("SELECT * FROM \"$safeTable\"", null).use { c ->
                     val cols = c.columnNames.toList()
                     var rowCount = 0
                     while (c.moveToNext()) {
@@ -959,7 +960,8 @@ class OkCreditImportEngine(
             val partyLookup = buildPartyLookup(parties)
 
             for (table in txnTables) {
-                sqlite.rawQuery("SELECT * FROM \"$table\"", null).use { c ->
+                val safeTable = table.replace("\"", "\"\"")
+                sqlite.rawQuery("SELECT * FROM \"$safeTable\"", null).use { c ->
                     val cols = c.columnNames.toList()
                     var rowCount = 0
                     while (c.moveToNext()) {

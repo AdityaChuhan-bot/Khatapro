@@ -75,6 +75,21 @@ interface PartyDao {
     )
     fun observePartyWithSummary(partyId: Long): Flow<PartyWithSummary?>
 
+    @Query(
+        """
+        SELECT p.*,
+            COALESCE(SUM(CASE WHEN t.isDeleted = 0 AND t.type = 'YOU_GAVE' THEN t.amountPaise ELSE 0 END), 0) AS totalGivenPaise,
+            COALESCE(SUM(CASE WHEN t.isDeleted = 0 AND t.type = 'YOU_GOT' THEN t.amountPaise ELSE 0 END), 0) AS totalReceivedPaise,
+            COUNT(CASE WHEN t.isDeleted = 0 THEN t.id ELSE NULL END) AS transactionCount,
+            MAX(CASE WHEN t.isDeleted = 0 THEN t.timestamp ELSE NULL END) AS lastTransactionTimestamp
+        FROM parties p
+        LEFT JOIN transactions t ON p.id = t.partyId
+        WHERE p.id = :partyId
+        GROUP BY p.id
+        """
+    )
+    suspend fun getPartyWithSummaryOnce(partyId: Long): PartyWithSummary?
+
     @Query("SELECT * FROM parties WHERE id = :partyId LIMIT 1")
     suspend fun getPartyById(partyId: Long): PartyEntity?
 
@@ -111,7 +126,7 @@ interface TransactionDao {
         SELECT t.*, p.name AS partyName, p.phone AS partyPhone, p.type AS partyType
         FROM transactions t
         INNER JOIN parties p ON t.partyId = p.id
-        WHERE t.isDeleted = 0
+        WHERE t.isDeleted = 0 AND p.isArchived = 0
         ORDER BY t.timestamp DESC, t.id DESC
         """
     )
@@ -140,7 +155,7 @@ interface TransactionDao {
         SELECT t.*, p.name AS partyName, p.phone AS partyPhone, p.type AS partyType
         FROM transactions t
         INNER JOIN parties p ON t.partyId = p.id
-        WHERE t.isDeleted = 0 AND t.timestamp BETWEEN :fromMillis AND :toMillis
+        WHERE t.isDeleted = 0 AND p.isArchived = 0 AND t.timestamp BETWEEN :fromMillis AND :toMillis
         ORDER BY t.timestamp DESC, t.id DESC
         """
     )
@@ -245,6 +260,15 @@ interface InvoiceDao {
 
     @Query("SELECT COUNT(*) FROM invoices")
     suspend fun getInvoiceCount(): Int
+
+    @Query("SELECT invoiceNumber FROM invoices WHERE invoiceNumber LIKE :prefixPattern")
+    suspend fun getInvoiceNumbersMatching(prefixPattern: String): List<String>
+
+    @Query("SELECT COUNT(*) FROM invoices WHERE invoiceNumber = :invoiceNumber AND id != :excludeId")
+    suspend fun countByInvoiceNumber(invoiceNumber: String, excludeId: Long = 0L): Int
+
+    @Query("UPDATE invoices SET partyId = NULL WHERE partyId = :partyId")
+    suspend fun clearPartyLink(partyId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertInvoice(invoice: InvoiceEntity): Long

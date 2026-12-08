@@ -24,9 +24,8 @@ import com.example.ui.theme.DarkPrimary
 import com.example.ui.theme.DarkSecondary
 import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.DarkSurfaceVariant
-import com.example.ui.theme.EmeraldPrimary
-import com.example.ui.theme.GoldAccent
-import com.example.ui.theme.GoldAccentDark
+import com.example.ui.theme.EmeraldAccentDark
+import com.example.ui.theme.EmeraldAccentLight
 import com.example.ui.theme.LightBackground
 import com.example.ui.theme.LightBorder
 import com.example.ui.theme.LightOnSurface
@@ -34,6 +33,7 @@ import com.example.ui.theme.LightOnSurfaceMuted
 import com.example.ui.theme.LightSecondary
 import com.example.ui.theme.LightSurface
 import com.example.ui.theme.LightSurfaceVariant
+import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.PayableRedDark
 import com.example.ui.theme.PayableRedLight
 import com.example.ui.theme.ReceivableGreenDark
@@ -54,32 +54,32 @@ import org.robolectric.annotation.Config
 class KhataProComprehensiveTest {
 
     @Test
-    fun `midnight emerald palette matches specification exactly`() {
-        // Light theme tokens
-        assertEquals(Color(0xFFF7F8F5), LightBackground)
+    fun `navy platinum palette matches commercial fintech specification`() {
+        // Light theme tokens (Deep Navy, Platinum / Cool Grey, Refined Emerald)
+        assertEquals(Color(0xFFF5F7FA), LightBackground)
         assertEquals(Color(0xFFFFFFFF), LightSurface)
-        assertEquals(Color(0xFFEEF2EF), LightSurfaceVariant)
-        assertEquals(Color(0xFF087F5B), EmeraldPrimary)
-        assertEquals(Color(0xFFA8C5B5), LightSecondary)
-        assertEquals(Color(0xFFC6A66B), GoldAccent)
-        assertEquals(Color(0xFF202A26), LightOnSurface)
-        assertEquals(Color(0xFF77827C), LightOnSurfaceMuted)
-        assertEquals(Color(0xFFE6EBE7), LightBorder)
-        assertEquals(Color(0xFF16865D), ReceivableGreenLight)
-        assertEquals(Color(0xFFD45B5B), PayableRedLight)
+        assertEquals(Color(0xFFECEFF4), LightSurfaceVariant)
+        assertEquals(Color(0xFF0F1F3D), NavyPrimary)
+        assertEquals(Color(0xFF4A5A75), LightSecondary)
+        assertEquals(Color(0xFF0D8A62), EmeraldAccentLight)
+        assertEquals(Color(0xFF0D1526), LightOnSurface)
+        assertEquals(Color(0xFF5B677A), LightOnSurfaceMuted)
+        assertEquals(Color(0xFFDFE5EE), LightBorder)
+        assertEquals(Color(0xFF0D8A62), ReceivableGreenLight)
+        assertEquals(Color(0xFFC83E4D), PayableRedLight)
 
-        // Dark theme tokens
-        assertEquals(Color(0xFF101714), DarkBackground)
-        assertEquals(Color(0xFF18231E), DarkSurface)
-        assertEquals(Color(0xFF202C26), DarkSurfaceVariant)
-        assertEquals(Color(0xFF25A879), DarkPrimary)
-        assertEquals(Color(0xFF83B6A0), DarkSecondary)
-        assertEquals(Color(0xFFD5B779), GoldAccentDark)
-        assertEquals(Color(0xFFEDF3EF), DarkOnSurface)
-        assertEquals(Color(0xFF9BAAA1), DarkOnSurfaceMuted)
-        assertEquals(Color(0xFF2C3932), DarkBorder)
-        assertEquals(Color(0xFF40C995), ReceivableGreenDark)
-        assertEquals(Color(0xFFF07878), PayableRedDark)
+        // Dark theme tokens (Deep Charcoal-Navy surfaces)
+        assertEquals(Color(0xFF0B111C), DarkBackground)
+        assertEquals(Color(0xFF131C2B), DarkSurface)
+        assertEquals(Color(0xFF1B2638), DarkSurfaceVariant)
+        assertEquals(Color(0xFF7AA7E8), DarkPrimary)
+        assertEquals(Color(0xFF9AA8BF), DarkSecondary)
+        assertEquals(Color(0xFF2AC08C), EmeraldAccentDark)
+        assertEquals(Color(0xFFF1F5FA), DarkOnSurface)
+        assertEquals(Color(0xFF94A3B8), DarkOnSurfaceMuted)
+        assertEquals(Color(0xFF243247), DarkBorder)
+        assertEquals(Color(0xFF2AC08C), ReceivableGreenDark)
+        assertEquals(Color(0xFFF06D7A), PayableRedDark)
     }
 
     @Test

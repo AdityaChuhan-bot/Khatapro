@@ -65,15 +65,35 @@ class BackupRestoreEngine(
     }
 
     suspend fun buildFullBackupJson(): String {
-        val parties = db.partyDao().getAllPartiesOnce()
-        val transactions = db.transactionDao().getAllTransactionsOnce()
-        val auditLogs = db.auditLogDao().getAllLogsOnce()
-        val commLogs = db.communicationLogDao().getAllLogsOnce()
-        val invoices = db.invoiceDao().getAllInvoicesOnce()
-        val invoiceItems = db.invoiceDao().getAllInvoiceItemsOnce()
-        val products = db.inventoryDao().getAllProductsOnce()
-        val movements = db.inventoryDao().getAllMovementsOnce()
-        val cashbookEntries = db.cashbookDao().getAllEntriesOnce()
+        val (
+            parties, transactions, auditLogs, commLogs,
+            invoices, invoiceItems, products, movements, cashbookEntries
+        ) = db.withTransaction {
+            listOf(
+                db.partyDao().getAllPartiesOnce(),
+                db.transactionDao().getAllTransactionsOnce(),
+                db.auditLogDao().getAllLogsOnce(),
+                db.communicationLogDao().getAllLogsOnce(),
+                db.invoiceDao().getAllInvoicesOnce(),
+                db.invoiceDao().getAllInvoiceItemsOnce(),
+                db.inventoryDao().getAllProductsOnce(),
+                db.inventoryDao().getAllMovementsOnce(),
+                db.cashbookDao().getAllEntriesOnce()
+            )
+        }.let { snapshot ->
+            @Suppress("UNCHECKED_CAST")
+            BackupSnapshot(
+                parties = snapshot[0] as List<PartyEntity>,
+                transactions = snapshot[1] as List<TransactionEntity>,
+                auditLogs = snapshot[2] as List<AuditLogEntity>,
+                commLogs = snapshot[3] as List<CommunicationLogEntity>,
+                invoices = snapshot[4] as List<InvoiceEntity>,
+                invoiceItems = snapshot[5] as List<InvoiceItemEntity>,
+                products = snapshot[6] as List<ProductEntity>,
+                movements = snapshot[7] as List<StockMovementEntity>,
+                cashbookEntries = snapshot[8] as List<CashbookEntryEntity>
+            )
+        }
 
         val dataObj = JSONObject().apply {
             put("parties", JSONArray().apply {
@@ -262,10 +282,11 @@ class BackupRestoreEngine(
             }
             val version = root.optInt("schemaVersion", 0)
             val exportedAt = root.optLong("exportedAt", 0L)
-            val expectedChecksum = root.optString("checksum", "")
+            val expectedChecksum = root.optString("checksum", "").trim()
             val dataObj = root.getJSONObject("data")
             val actualChecksum = CryptoUtils.sha256Hex(dataObj.toString())
-            val checksumOk = expectedChecksum.isBlank() || expectedChecksum.equals(actualChecksum, ignoreCase = true)
+            val checksumOk = expectedChecksum.isNotBlank() &&
+                expectedChecksum.equals(actualChecksum, ignoreCase = true)
 
             BackupVerificationResult(
                 isValid = checksumOk && version in 1..CURRENT_SCHEMA_VERSION,
@@ -278,8 +299,9 @@ class BackupRestoreEngine(
                 checksumMatched = checksumOk,
                 isEncrypted = encrypted,
                 errorMessage = when {
-                    !checksumOk -> "Backup integrity check failed (SHA-256 mismatch). File may be corrupted."
-                    version > CURRENT_SCHEMA_VERSION -> "Backup requires a newer app version (schema v$version)."
+                    expectedChecksum.isBlank() -> "Backup is missing its SHA-256 integrity checksum and cannot be trusted."
+                    !checksumOk -> "Backup integrity check failed (SHA-256 mismatch). File may be corrupted or modified."
+                    version !in 1..CURRENT_SCHEMA_VERSION -> "Backup schema v$version is unsupported by this app version."
                     else -> null
                 }
             )
@@ -297,7 +319,214 @@ class BackupRestoreEngine(
 
         return try {
             val dataObj = JSONObject(plainJson).getJSONObject("data")
-            var pCount = 0; var tCount = 0; var iCount = 0; var prCount = 0
+            val now = System.currentTimeMillis()
+
+            // Parse & validate entire payload BEFORE wiping any existing data
+            val parsedParties = mutableListOf<PartyEntity>()
+            dataObj.optJSONArray("parties")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val pName = o.getString("name").trim()
+                    require(pName.isNotBlank()) { "Backup contains an account with an empty name." }
+                    val pType = o.optString("type", "CUSTOMER")
+                    require(pType == "CUSTOMER" || pType == "SUPPLIER") { "Invalid account type '$pType' in backup." }
+                    parsedParties.add(
+                        PartyEntity(
+                            id = o.getLong("id"), name = pName,
+                            phone = o.optString("phone", ""), type = pType,
+                            address = o.optString("address", ""), category = o.optString("category", "General"),
+                            profileImagePath = o.optNullableString("profileImagePath"),
+                            openingBalancePaise = o.optLong("openingBalancePaise", 0L),
+                            isArchived = o.optBoolean("isArchived", false),
+                            externalSourceId = o.optNullableString("externalSourceId"),
+                            nextDueDate = o.optNullableLong("nextDueDate"),
+                            createdAt = o.optLong("createdAt", now),
+                            updatedAt = o.optLong("updatedAt", now)
+                        )
+                    )
+                }
+            }
+            val validPartyIds = parsedParties.map { it.id }.toSet()
+
+            val parsedTxns = mutableListOf<TransactionEntity>()
+            dataObj.optJSONArray("transactions")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val pid = o.getLong("partyId")
+                    require(pid in validPartyIds) { "Backup transaction references missing account #$pid." }
+                    val tType = o.getString("type")
+                    require(tType == TransactionType.YOU_GAVE.name || tType == TransactionType.YOU_GOT.name) {
+                        "Invalid transaction direction '$tType' in backup."
+                    }
+                    val amt = o.getLong("amountPaise")
+                    require(amt > 0L) { "Backup contains non-positive transaction amount." }
+                    parsedTxns.add(
+                        TransactionEntity(
+                            id = o.getLong("id"), partyId = pid,
+                            type = tType, amountPaise = amt,
+                            timestamp = o.getLong("timestamp"), description = o.optString("description", ""),
+                            note = o.optString("note", ""), paymentMethod = o.optString("paymentMethod", "CASH"),
+                            referenceNumber = o.optString("referenceNumber", ""),
+                            attachmentPath = o.optNullableString("attachmentPath"),
+                            dueDate = o.optNullableLong("dueDate"), category = o.optString("category", ""),
+                            linkedInvoiceId = o.optNullableLong("linkedInvoiceId"),
+                            externalSourceId = o.optNullableString("externalSourceId"),
+                            isDeleted = o.optBoolean("isDeleted", false),
+                            deletedAt = o.optNullableLong("deletedAt"),
+                            createdAt = o.optLong("createdAt", now),
+                            updatedAt = o.optLong("updatedAt", now)
+                        )
+                    )
+                }
+            }
+
+            val parsedProducts = mutableListOf<ProductEntity>()
+            dataObj.optJSONArray("products")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    parsedProducts.add(
+                        ProductEntity(
+                            id = o.getLong("id"), name = o.getString("name"),
+                            sku = o.optString("sku", ""), unit = o.optString("unit", "pcs"),
+                            purchasePricePaise = o.optLong("purchasePricePaise", 0L).coerceAtLeast(0L),
+                            sellingPricePaise = o.optLong("sellingPricePaise", 0L).coerceAtLeast(0L),
+                            availableQtyMilliUnits = o.optLong("availableQtyMilliUnits", 0L).coerceAtLeast(0L),
+                            lowStockThresholdMilliUnits = o.optLong("lowStockThresholdMilliUnits", 5000L).coerceAtLeast(0L),
+                            createdAt = o.optLong("createdAt", now),
+                            updatedAt = o.optLong("updatedAt", now)
+                        )
+                    )
+                }
+            }
+            val validProductIds = parsedProducts.map { it.id }.toSet()
+
+            val parsedMovements = mutableListOf<StockMovementEntity>()
+            dataObj.optJSONArray("stock_movements")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val prodId = o.getLong("productId")
+                    if (prodId !in validProductIds) continue
+                    parsedMovements.add(
+                        StockMovementEntity(
+                            id = o.getLong("id"), productId = prodId,
+                            movementType = o.getString("movementType"),
+                            deltaMilliUnits = o.getLong("deltaMilliUnits"),
+                            unitPricePaise = o.optLong("unitPricePaise", 0L),
+                            note = o.optString("note", ""),
+                            linkedInvoiceId = o.optNullableLong("linkedInvoiceId"),
+                            timestamp = o.optLong("timestamp", now)
+                        )
+                    )
+                }
+            }
+
+            val parsedInvoices = mutableListOf<InvoiceEntity>()
+            dataObj.optJSONArray("invoices")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val rawPartyId = o.optNullableLong("partyId")?.takeIf { it in validPartyIds }
+                    parsedInvoices.add(
+                        InvoiceEntity(
+                            id = o.getLong("id"), invoiceNumber = o.getString("invoiceNumber"),
+                            partyId = rawPartyId, partyName = o.getString("partyName"),
+                            invoiceType = o.optString("invoiceType", "CREDIT_BILL"),
+                            isGst = o.optBoolean("isGst", false),
+                            customerGstin = o.optString("customerGstin", ""),
+                            subtotalPaise = o.optLong("subtotalPaise", 0L),
+                            discountPaise = o.optLong("discountPaise", 0L),
+                            taxPaise = o.optLong("taxPaise", 0L),
+                            grandTotalPaise = o.optLong("grandTotalPaise", 0L),
+                            paidAmountPaise = o.optLong("paidAmountPaise", 0L),
+                            status = o.optString("status", "UNPAID"),
+                            notes = o.optString("notes", ""),
+                            issueDate = o.optLong("issueDate", now),
+                            dueDate = o.optNullableLong("dueDate"),
+                            linkedTransactionId = o.optNullableLong("linkedTransactionId"),
+                            createdAt = o.optLong("createdAt", now),
+                            updatedAt = o.optLong("updatedAt", now)
+                        )
+                    )
+                }
+            }
+            val validInvoiceIds = parsedInvoices.map { it.id }.toSet()
+
+            val parsedInvoiceItems = mutableListOf<InvoiceItemEntity>()
+            dataObj.optJSONArray("invoice_items")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val invId = o.getLong("invoiceId")
+                    if (invId !in validInvoiceIds) continue
+                    parsedInvoiceItems.add(
+                        InvoiceItemEntity(
+                            id = o.getLong("id"), invoiceId = invId,
+                            productId = o.optNullableLong("productId")?.takeIf { it in validProductIds },
+                            description = o.getString("description"),
+                            quantityMilliUnits = o.optLong("quantityMilliUnits", 1000L),
+                            unitPricePaise = o.optLong("unitPricePaise", 0L),
+                            taxRateBps = o.optInt("taxRateBps", 0),
+                            lineTotalPaise = o.optLong("lineTotalPaise", 0L)
+                        )
+                    )
+                }
+            }
+
+            val parsedCommLogs = mutableListOf<CommunicationLogEntity>()
+            dataObj.optJSONArray("communication_logs")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    parsedCommLogs.add(
+                        CommunicationLogEntity(
+                            id = o.getLong("id"), partyId = o.getLong("partyId"),
+                            partyName = o.optString("partyName", ""), channel = o.optString("channel", ""),
+                            messageType = o.optString("messageType", ""),
+                            recipientPhone = o.optString("recipientPhone", ""),
+                            messagePreview = o.optString("messagePreview", ""),
+                            status = o.optString("status", ""),
+                            timestamp = o.optLong("timestamp", now)
+                        )
+                    )
+                }
+            }
+
+            val parsedAuditLogs = mutableListOf<AuditLogEntity>()
+            dataObj.optJSONArray("audit_logs")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    parsedAuditLogs.add(
+                        AuditLogEntity(
+                            id = o.getLong("id"), entityType = o.optString("entityType", ""),
+                            entityId = o.optLong("entityId", 0L), action = o.optString("action", ""),
+                            summary = o.optString("summary", ""),
+                            previousSnapshotJson = o.optString("previousSnapshotJson", ""),
+                            newSnapshotJson = o.optString("newSnapshotJson", ""),
+                            timestamp = o.optLong("timestamp", now)
+                        )
+                    )
+                }
+            }
+
+            val parsedCashbook = mutableListOf<CashbookEntryEntity>()
+            dataObj.optJSONArray("cashbook_entries")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val amt = o.optLong("amountPaise", 0L)
+                    if (amt <= 0L) continue
+                    parsedCashbook.add(
+                        CashbookEntryEntity(
+                            id = o.getLong("id"),
+                            type = o.optString("type", CashbookType.CASH_IN.name),
+                            amountPaise = amt,
+                            category = o.optString("category", "Cash Sale"),
+                            paymentMethod = o.optString("paymentMethod", "CASH"),
+                            description = o.optString("description", ""),
+                            timestamp = o.optLong("timestamp", now),
+                            isDeleted = o.optBoolean("isDeleted", false),
+                            createdAt = o.optLong("createdAt", now),
+                            updatedAt = o.optLong("updatedAt", now)
+                        )
+                    )
+                }
+            }
 
             db.withTransaction {
                 db.transactionDao().deleteAllTransactions()
@@ -309,196 +538,32 @@ class BackupRestoreEngine(
                 db.cashbookDao().deleteAllEntries()
                 db.partyDao().deleteAllParties()
 
-                dataObj.optJSONArray("parties")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        db.partyDao().insertParty(
-                            PartyEntity(
-                                id = o.getLong("id"), name = o.getString("name"),
-                                phone = o.optString("phone", ""), type = o.optString("type", "CUSTOMER"),
-                                address = o.optString("address", ""), category = o.optString("category", "General"),
-                                profileImagePath = o.optNullableString("profileImagePath"),
-                                openingBalancePaise = o.optLong("openingBalancePaise", 0L),
-                                isArchived = o.optBoolean("isArchived", false),
-                                externalSourceId = o.optNullableString("externalSourceId"),
-                                nextDueDate = o.optNullableLong("nextDueDate"),
-                                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
-                            )
-                        )
-                        pCount++
-                    }
-                }
-
-                dataObj.optJSONArray("transactions")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        db.transactionDao().insertTransaction(
-                            TransactionEntity(
-                                id = o.getLong("id"), partyId = o.getLong("partyId"),
-                                type = o.getString("type"), amountPaise = o.getLong("amountPaise"),
-                                timestamp = o.getLong("timestamp"), description = o.optString("description", ""),
-                                note = o.optString("note", ""), paymentMethod = o.optString("paymentMethod", "CASH"),
-                                referenceNumber = o.optString("referenceNumber", ""),
-                                attachmentPath = o.optNullableString("attachmentPath"),
-                                dueDate = o.optNullableLong("dueDate"), category = o.optString("category", ""),
-                                linkedInvoiceId = o.optNullableLong("linkedInvoiceId"),
-                                externalSourceId = o.optNullableString("externalSourceId"),
-                                isDeleted = o.optBoolean("isDeleted", false),
-                                deletedAt = o.optNullableLong("deletedAt"),
-                                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
-                            )
-                        )
-                        tCount++
-                    }
-                }
-
-                dataObj.optJSONArray("products")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        db.inventoryDao().insertProduct(
-                            ProductEntity(
-                                id = o.getLong("id"), name = o.getString("name"),
-                                sku = o.optString("sku", ""), unit = o.optString("unit", "pcs"),
-                                purchasePricePaise = o.optLong("purchasePricePaise", 0L),
-                                sellingPricePaise = o.optLong("sellingPricePaise", 0L),
-                                availableQtyMilliUnits = o.optLong("availableQtyMilliUnits", 0L),
-                                lowStockThresholdMilliUnits = o.optLong("lowStockThresholdMilliUnits", 5000L),
-                                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
-                            )
-                        )
-                        prCount++
-                    }
-                }
-
-                dataObj.optJSONArray("stock_movements")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        db.inventoryDao().insertMovement(
-                            StockMovementEntity(
-                                id = o.getLong("id"), productId = o.getLong("productId"),
-                                movementType = o.getString("movementType"),
-                                deltaMilliUnits = o.getLong("deltaMilliUnits"),
-                                unitPricePaise = o.optLong("unitPricePaise", 0L),
-                                note = o.optString("note", ""),
-                                linkedInvoiceId = o.optNullableLong("linkedInvoiceId"),
-                                timestamp = o.optLong("timestamp", System.currentTimeMillis())
-                            )
-                        )
-                    }
-                }
-
-                dataObj.optJSONArray("invoices")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        db.invoiceDao().insertInvoice(
-                            InvoiceEntity(
-                                id = o.getLong("id"), invoiceNumber = o.getString("invoiceNumber"),
-                                partyId = o.optNullableLong("partyId"), partyName = o.getString("partyName"),
-                                invoiceType = o.optString("invoiceType", "CREDIT_BILL"),
-                                isGst = o.optBoolean("isGst", false),
-                                customerGstin = o.optString("customerGstin", ""),
-                                subtotalPaise = o.optLong("subtotalPaise", 0L),
-                                discountPaise = o.optLong("discountPaise", 0L),
-                                taxPaise = o.optLong("taxPaise", 0L),
-                                grandTotalPaise = o.optLong("grandTotalPaise", 0L),
-                                paidAmountPaise = o.optLong("paidAmountPaise", 0L),
-                                status = o.optString("status", "UNPAID"),
-                                notes = o.optString("notes", ""),
-                                issueDate = o.optLong("issueDate", System.currentTimeMillis()),
-                                dueDate = o.optNullableLong("dueDate"),
-                                linkedTransactionId = o.optNullableLong("linkedTransactionId"),
-                                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
-                            )
-                        )
-                        iCount++
-                    }
-                }
-
-                dataObj.optJSONArray("invoice_items")?.let { arr ->
-                    val list = mutableListOf<InvoiceItemEntity>()
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        list.add(
-                            InvoiceItemEntity(
-                                id = o.getLong("id"), invoiceId = o.getLong("invoiceId"),
-                                productId = o.optNullableLong("productId"),
-                                description = o.getString("description"),
-                                quantityMilliUnits = o.optLong("quantityMilliUnits", 1000L),
-                                unitPricePaise = o.optLong("unitPricePaise", 0L),
-                                taxRateBps = o.optInt("taxRateBps", 0),
-                                lineTotalPaise = o.optLong("lineTotalPaise", 0L)
-                            )
-                        )
-                    }
-                    if (list.isNotEmpty()) db.invoiceDao().insertItems(list)
-                }
-
-                dataObj.optJSONArray("communication_logs")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        db.communicationLogDao().insertLog(
-                            CommunicationLogEntity(
-                                id = o.getLong("id"), partyId = o.getLong("partyId"),
-                                partyName = o.optString("partyName", ""), channel = o.optString("channel", ""),
-                                messageType = o.optString("messageType", ""),
-                                recipientPhone = o.optString("recipientPhone", ""),
-                                messagePreview = o.optString("messagePreview", ""),
-                                status = o.optString("status", ""),
-                                timestamp = o.optLong("timestamp", System.currentTimeMillis())
-                            )
-                        )
-                    }
-                }
-
-                dataObj.optJSONArray("audit_logs")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        db.auditLogDao().insertLog(
-                            AuditLogEntity(
-                                id = o.getLong("id"), entityType = o.optString("entityType", ""),
-                                entityId = o.optLong("entityId", 0L), action = o.optString("action", ""),
-                                summary = o.optString("summary", ""),
-                                previousSnapshotJson = o.optString("previousSnapshotJson", ""),
-                                newSnapshotJson = o.optString("newSnapshotJson", ""),
-                                timestamp = o.optLong("timestamp", System.currentTimeMillis())
-                            )
-                        )
-                    }
-                }
-
-                dataObj.optJSONArray("cashbook_entries")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        db.cashbookDao().insertEntry(
-                            CashbookEntryEntity(
-                                id = o.getLong("id"),
-                                type = o.optString("type", CashbookType.CASH_IN.name),
-                                amountPaise = o.optLong("amountPaise", 0L),
-                                category = o.optString("category", "Cash Sale"),
-                                paymentMethod = o.optString("paymentMethod", "CASH"),
-                                description = o.optString("description", ""),
-                                timestamp = o.optLong("timestamp", System.currentTimeMillis()),
-                                isDeleted = o.optBoolean("isDeleted", false),
-                                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
-                            )
-                        )
-                    }
-                }
+                parsedParties.forEach { db.partyDao().insertParty(it) }
+                parsedTxns.forEach { db.transactionDao().insertTransaction(it) }
+                parsedProducts.forEach { db.inventoryDao().insertProduct(it) }
+                parsedMovements.forEach { db.inventoryDao().insertMovement(it) }
+                parsedInvoices.forEach { db.invoiceDao().insertInvoice(it) }
+                if (parsedInvoiceItems.isNotEmpty()) db.invoiceDao().insertItems(parsedInvoiceItems)
+                parsedCommLogs.forEach { db.communicationLogDao().insertLog(it) }
+                parsedAuditLogs.forEach { db.auditLogDao().insertLog(it) }
+                parsedCashbook.forEach { db.cashbookDao().insertEntry(it) }
 
                 db.auditLogDao().insertLog(
                     AuditLogEntity(
                         entityType = "BACKUP", entityId = 0L, action = "BACKUP_RESTORE",
-                        summary = "Restored verified backup: $pCount parties, $tCount txns, $iCount invoices, $prCount products"
+                        summary = "Restored verified backup: ${parsedParties.size} parties, ${parsedTxns.size} txns, ${parsedInvoices.size} invoices, ${parsedProducts.size} products"
                     )
                 )
             }
 
-            RestoreResult(true, pCount, tCount, iCount, prCount, "Backup verified and restored successfully.")
+            RestoreResult(
+                success = true,
+                partiesRestored = parsedParties.size,
+                transactionsRestored = parsedTxns.size,
+                invoicesRestored = parsedInvoices.size,
+                productsRestored = parsedProducts.size,
+                message = "Backup verified and restored successfully."
+            )
         } catch (e: Exception) {
             RestoreResult(false, 0, 0, 0, 0, "Restore rolled back due to error: ${e.message}")
         }
@@ -573,8 +638,30 @@ class BackupRestoreEngine(
 
     private fun csvEscape(value: String): String {
         val clean = value.replace("\r", " ").replace("\n", " ")
-        return if (clean.contains(",") || clean.contains("\"")) "\"${clean.replace("\"", "\"\"")}\"" else clean
+        // Prevent CSV spreadsheet formula execution when opened in Excel / Google Sheets
+        val neutralized = if (clean.isNotEmpty() && clean[0] in charArrayOf('=', '+', '-', '@', '\t')) {
+            "'$clean"
+        } else {
+            clean
+        }
+        return if (neutralized.contains(",") || neutralized.contains("\"") || neutralized.startsWith("'")) {
+            "\"${neutralized.replace("\"", "\"\"")}\""
+        } else {
+            neutralized
+        }
     }
+
+    private data class BackupSnapshot(
+        val parties: List<PartyEntity>,
+        val transactions: List<TransactionEntity>,
+        val auditLogs: List<AuditLogEntity>,
+        val commLogs: List<CommunicationLogEntity>,
+        val invoices: List<InvoiceEntity>,
+        val invoiceItems: List<InvoiceItemEntity>,
+        val products: List<ProductEntity>,
+        val movements: List<StockMovementEntity>,
+        val cashbookEntries: List<CashbookEntryEntity>
+    )
 
     private fun JSONObject.optNullableString(key: String): String? =
         if (!has(key) || isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }

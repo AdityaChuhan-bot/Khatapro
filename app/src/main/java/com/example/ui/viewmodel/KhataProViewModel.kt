@@ -31,10 +31,12 @@ import com.example.data.repository.DashboardSummary
 import com.example.data.repository.InvoiceWithItems
 import com.example.data.repository.LedgerEntryWithRunningBalance
 import com.example.data.repository.SaveTransactionResult
+import com.example.data.repository.SettleAccountResult
 import com.example.ui.i18n.AppLanguage
 import com.example.util.AttachmentStorage
 import com.example.util.CryptoUtils
 import com.example.util.UpiAndQrUtils
+import com.example.util.ValidationUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -48,6 +50,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class UndoableDeleteEvent(
     val transactionId: Long,
@@ -125,6 +129,10 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
     private val _isUnlocked = MutableStateFlow(false)
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
 
+    private val isSavingTransaction = AtomicBoolean(false)
+    private val isSavingInvoice = AtomicBoolean(false)
+    private val settlingPartyIds = Collections.synchronizedSet(mutableSetOf<Long>())
+
     init {
         refreshLocalBackups()
     }
@@ -154,83 +162,92 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
     fun observeEntityAuditLogs(entityType: String, entityId: Long): Flow<List<AuditLogEntity>> =
         repository.observeEntityAuditLogs(entityType, entityId)
 
-    fun saveParty(party: PartyEntity, onSaved: (Long) -> Unit = {}) {
+    fun saveParty(
+        party: PartyEntity,
+        onSaved: (Long) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         viewModelScope.launch {
             runCatching { repository.saveParty(party) }
                 .onSuccess { id ->
-                    emitMessage(if (party.id == 0L) "Added ${party.name}" else "Updated ${party.name}")
+                    emitMessage(if (party.id == 0L) "Added ${party.name.trim()}" else "Updated ${party.name.trim()}")
                     onSaved(id)
                 }
-                .onFailure { emitMessage(it.message ?: "Failed to save contact") }
+                .onFailure {
+                    val msg = it.message ?: "Failed to save contact"
+                    emitMessage(msg)
+                    onError(msg)
+                }
         }
     }
 
     fun setPartyArchived(partyId: Long, archived: Boolean) {
         viewModelScope.launch {
-            repository.setPartyArchived(partyId, archived)
-            emitMessage(if (archived) "Account archived" else "Account restored")
+            runCatching { repository.setPartyArchived(partyId, archived) }
+                .onSuccess { emitMessage(if (archived) "Account archived" else "Account restored") }
+                .onFailure { emitMessage(it.message ?: "Could not update archive status") }
         }
     }
 
     fun deleteParty(partyId: Long, onDeleted: () -> Unit = {}) {
         viewModelScope.launch {
-            repository.deleteParty(partyId)
-            emitMessage("Account deleted")
-            onDeleted()
+            runCatching { repository.deleteParty(partyId) }
+                .onSuccess {
+                    emitMessage("Account deleted")
+                    onDeleted()
+                }
+                .onFailure { emitMessage(it.message ?: "Failed to delete account") }
         }
     }
 
     fun updatePartyNextDueDate(partyId: Long, nextDueDate: Long?) {
         viewModelScope.launch {
-            repository.updatePartyNextDueDate(partyId, nextDueDate)
-            emitMessage(if (nextDueDate != null) "Collection due date set" else "Collection due date cleared")
+            runCatching { repository.updatePartyNextDueDate(partyId, nextDueDate) }
+                .onSuccess {
+                    emitMessage(if (nextDueDate != null) "Collection due date set" else "Collection due date cleared")
+                }
+                .onFailure { emitMessage(it.message ?: "Failed to update due date") }
         }
     }
 
     /**
-     * Settles an account's outstanding balance cleanly to ₹0 (no money receivable or payable)
-     * by recording a balancing settlement transaction while preserving complete ledger history.
+     * Atomically settles an account's live outstanding balance to ₹0 inside a single DB transaction,
+     * preventing stale UI balance discrepancies or concurrent double settlements.
      */
     fun settlePartyAccount(
         partyId: Long,
-        currentNetBalancePaise: Long,
         paymentMethod: PaymentMethod = PaymentMethod.CASH,
         note: String = "",
-        onSettled: () -> Unit = {}
+        onSettled: (SettleAccountResult.Settled) -> Unit = {},
+        onFinished: () -> Unit = {}
     ) {
+        if (!settlingPartyIds.add(partyId)) return
         viewModelScope.launch {
-            if (currentNetBalancePaise == 0L) {
-                emitMessage("Account is already settled (₹0)")
-                return@launch
-            }
-            val balancingType = if (currentNetBalancePaise > 0L) {
-                TransactionType.YOU_GOT
-            } else {
-                TransactionType.YOU_GAVE
-            }
-            val balancingAmount = kotlin.math.abs(currentNetBalancePaise)
-            val now = System.currentTimeMillis()
-            val result = repository.addTransaction(
-                transaction = TransactionEntity(
-                    partyId = partyId,
-                    type = balancingType.name,
-                    amountPaise = balancingAmount,
-                    timestamp = now,
-                    description = "Account Settled",
-                    note = note.trim().ifBlank { "Full settlement — no money receivable or payable" },
-                    paymentMethod = paymentMethod.name,
-                    category = "Settlement",
-                    createdAt = now,
-                    updatedAt = now
-                ),
-                allowDuplicateOverride = true
-            )
-            if (result is SaveTransactionResult.Success) {
-                repository.updatePartyNextDueDate(partyId, null)
-                emitMessage("Account settled — balance is now ₹0")
-                onSettled()
-            } else if (result is SaveTransactionResult.ValidationError) {
-                emitMessage(result.message)
+            try {
+                val result = runCatching {
+                    repository.settlePartyAccount(
+                        partyId = partyId,
+                        paymentMethod = paymentMethod,
+                        note = note
+                    )
+                }.getOrElse {
+                    SettleAccountResult.Error(it.message ?: "Settlement failed")
+                }
+                when (result) {
+                    is SettleAccountResult.Settled -> {
+                        emitMessage("Account settled — balance is now ₹0")
+                        onSettled(result)
+                    }
+                    SettleAccountResult.AlreadySettled -> {
+                        emitMessage("Account is already settled (₹0)")
+                    }
+                    is SettleAccountResult.Error -> {
+                        emitMessage(result.message)
+                    }
+                }
+            } finally {
+                settlingPartyIds.remove(partyId)
+                onFinished()
             }
         }
     }
@@ -240,43 +257,56 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
         allowDuplicateOverride: Boolean = false,
         onResult: (SaveTransactionResult) -> Unit
     ) {
+        if (!isSavingTransaction.compareAndSet(false, true)) return
         viewModelScope.launch {
-            val result = if (transaction.id == 0L) {
-                repository.addTransaction(transaction, allowDuplicateOverride)
-            } else {
-                repository.updateTransaction(transaction)
+            try {
+                val result = runCatching {
+                    if (transaction.id == 0L) {
+                        repository.addTransaction(transaction, allowDuplicateOverride)
+                    } else {
+                        repository.updateTransaction(transaction)
+                    }
+                }.getOrElse {
+                    SaveTransactionResult.ValidationError(it.message ?: "Failed to save transaction")
+                }
+                if (result is SaveTransactionResult.Success) {
+                    emitMessage(if (transaction.id == 0L) "Entry saved" else "Entry updated & balances recalculated")
+                }
+                onResult(result)
+            } finally {
+                isSavingTransaction.set(false)
             }
-            if (result is SaveTransactionResult.Success) {
-                emitMessage(if (transaction.id == 0L) "Entry saved" else "Entry updated & balances recalculated")
-            }
-            onResult(result)
         }
     }
 
     fun deleteTransactionWithUndo(transactionId: Long) {
         viewModelScope.launch {
-            val deleted = repository.softDeleteTransaction(transactionId)
-            if (deleted != null) {
-                _undoDeleteEvent.tryEmit(
-                    UndoableDeleteEvent(
-                        transactionId = deleted.id,
-                        message = "Entry deleted & balances updated"
-                    )
-                )
-            }
+            runCatching { repository.softDeleteTransaction(transactionId) }
+                .onSuccess { deleted ->
+                    if (deleted != null) {
+                        _undoDeleteEvent.tryEmit(
+                            UndoableDeleteEvent(
+                                transactionId = deleted.id,
+                                message = "Entry deleted & balances updated"
+                            )
+                        )
+                    }
+                }
+                .onFailure { emitMessage(it.message ?: "Failed to delete entry") }
         }
     }
 
     fun undoDeleteTransaction(transactionId: Long) {
         viewModelScope.launch {
-            repository.undoDeleteTransaction(transactionId)
-            emitMessage("Deleted entry restored")
+            runCatching { repository.undoDeleteTransaction(transactionId) }
+                .onSuccess { emitMessage("Deleted entry restored") }
+                .onFailure { emitMessage(it.message ?: "Could not restore deleted entry") }
         }
     }
 
     fun recordCommunication(log: CommunicationLogEntity) {
         viewModelScope.launch {
-            repository.recordCommunication(log)
+            runCatching { repository.recordCommunication(log) }
         }
     }
 
@@ -293,33 +323,52 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
         invoice: InvoiceEntity,
         items: List<InvoiceItemEntity>,
         linkToLedger: Boolean,
-        onSaved: (Long) -> Unit = {}
+        onSaved: (Long) -> Unit = {},
+        onError: (String) -> Unit = {}
     ) {
+        if (!isSavingInvoice.compareAndSet(false, true)) return
         viewModelScope.launch {
-            runCatching { repository.saveInvoice(invoice, items, linkToLedger) }
-                .onSuccess { id ->
-                    emitMessage("Invoice ${invoice.invoiceNumber} saved")
-                    onSaved(id)
-                }
-                .onFailure { emitMessage(it.message ?: "Failed to save invoice") }
+            try {
+                runCatching { repository.saveInvoice(invoice, items, linkToLedger) }
+                    .onSuccess { id ->
+                        emitMessage("Invoice ${invoice.invoiceNumber.trim()} saved")
+                        onSaved(id)
+                    }
+                    .onFailure {
+                        val msg = it.message ?: "Failed to save invoice"
+                        emitMessage(msg)
+                        onError(msg)
+                    }
+            } finally {
+                isSavingInvoice.set(false)
+            }
         }
     }
 
     fun deleteInvoice(invoiceId: Long) {
         viewModelScope.launch {
-            repository.deleteInvoice(invoiceId)
-            emitMessage("Invoice deleted")
+            runCatching { repository.deleteInvoice(invoiceId) }
+                .onSuccess { emitMessage("Invoice deleted") }
+                .onFailure { emitMessage(it.message ?: "Failed to delete invoice") }
         }
     }
 
-    fun saveProduct(product: ProductEntity, onSaved: () -> Unit = {}) {
+    fun saveProduct(
+        product: ProductEntity,
+        onSaved: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         viewModelScope.launch {
             runCatching { repository.saveProduct(product) }
                 .onSuccess {
-                    emitMessage("Product '${product.name}' saved")
+                    emitMessage("Product '${product.name.trim()}' saved")
                     onSaved()
                 }
-                .onFailure { emitMessage(it.message ?: "Failed to save product") }
+                .onFailure {
+                    val msg = it.message ?: "Failed to save product"
+                    emitMessage(msg)
+                    onError(msg)
+                }
         }
     }
 
@@ -329,7 +378,8 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
         qtyMilliUnits: Long,
         unitPricePaise: Long,
         note: String,
-        onDone: () -> Unit = {}
+        onDone: () -> Unit = {},
+        onError: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
             runCatching { repository.adjustStock(productId, movementType, qtyMilliUnits, unitPricePaise, note) }
@@ -337,14 +387,19 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
                     emitMessage("Stock updated")
                     onDone()
                 }
-                .onFailure { emitMessage(it.message ?: "Stock adjustment failed") }
+                .onFailure {
+                    val msg = it.message ?: "Stock adjustment failed"
+                    emitMessage(msg)
+                    onError(msg)
+                }
         }
     }
 
     fun deleteProduct(productId: Long) {
         viewModelScope.launch {
-            repository.deleteProduct(productId)
-            emitMessage("Product removed")
+            runCatching { repository.deleteProduct(productId) }
+                .onSuccess { emitMessage("Product removed") }
+                .onFailure { emitMessage(it.message ?: "Failed to remove product") }
         }
     }
 
@@ -352,30 +407,42 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
     // DAILY CASHBOOK
     // -------------------------------------------------------------------------
 
-    fun saveCashbookEntry(entry: CashbookEntryEntity, onSaved: () -> Unit = {}) {
+    fun saveCashbookEntry(
+        entry: CashbookEntryEntity,
+        onSaved: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         viewModelScope.launch {
             runCatching { repository.saveCashbookEntry(entry) }
                 .onSuccess {
                     emitMessage(if (entry.id == 0L) "Cashbook entry saved" else "Cashbook entry updated")
                     onSaved()
                 }
-                .onFailure { emitMessage(it.message ?: "Failed to save cashbook entry") }
+                .onFailure {
+                    val msg = it.message ?: "Failed to save cashbook entry"
+                    emitMessage(msg)
+                    onError(msg)
+                }
         }
     }
 
     fun deleteCashbookEntry(entryId: Long, onDeleted: (Long) -> Unit = {}) {
         viewModelScope.launch {
-            val deleted = repository.softDeleteCashbookEntry(entryId)
-            if (deleted != null) {
-                onDeleted(deleted.id)
-            }
+            runCatching { repository.softDeleteCashbookEntry(entryId) }
+                .onSuccess { deleted ->
+                    if (deleted != null) {
+                        onDeleted(deleted.id)
+                    }
+                }
+                .onFailure { emitMessage(it.message ?: "Failed to delete cashbook entry") }
         }
     }
 
     fun restoreCashbookEntry(entryId: Long) {
         viewModelScope.launch {
-            repository.restoreCashbookEntry(entryId)
-            emitMessage("Cashbook entry restored")
+            runCatching { repository.restoreCashbookEntry(entryId) }
+                .onSuccess { emitMessage("Cashbook entry restored") }
+                .onFailure { emitMessage(it.message ?: "Could not restore cashbook entry") }
         }
     }
 
@@ -589,9 +656,27 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
         gstin: String,
         merchantUpiId: String
     ) {
+        val trimmedBusiness = businessName.trim()
+        if (trimmedBusiness.isBlank()) {
+            emitMessage("Business name cannot be empty.")
+            return
+        }
+        ValidationUtils.validateOptionalPhone(phone)?.let { emitMessage(it); return }
+        ValidationUtils.validateOptionalGstin(gstin)?.let { emitMessage(it); return }
+        ValidationUtils.validateOptionalUpiId(merchantUpiId)?.let { emitMessage(it); return }
+
         viewModelScope.launch {
-            settingsStore.updateBusinessProfile(businessName, ownerName, phone, address, gstin, merchantUpiId)
-            emitMessage("Business profile saved")
+            runCatching {
+                settingsStore.updateBusinessProfile(
+                    trimmedBusiness,
+                    ownerName.trim(),
+                    phone.trim(),
+                    address.trim(),
+                    gstin.trim().uppercase(),
+                    merchantUpiId.trim()
+                )
+            }.onSuccess { emitMessage("Business profile saved") }
+                .onFailure { emitMessage(it.message ?: "Failed to save business profile") }
         }
     }
 
@@ -610,13 +695,20 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
                 onResult(null, null, null)
                 return@launch
             }
-            settingsStore.updateCustomQrAndUpi(
-                qrImagePath = savedPath,
-                detectedUpiId = decoded?.upiId,
-                detectedMerchantName = decoded?.merchantName
-            )
-            val msg = if (!decoded?.upiId.isNullOrBlank()) {
-                "Business QR saved & UPI ID detected: ${decoded?.upiId}"
+            runCatching {
+                settingsStore.updateCustomQrAndUpi(
+                    qrImagePath = savedPath,
+                    detectedUpiId = decoded?.upiId,
+                    detectedMerchantName = decoded?.merchantName
+                )
+            }.onFailure {
+                emitMessage(it.message ?: "Failed to update QR settings")
+                onResult(null, null, null)
+                return@launch
+            }
+            val detectedUpi = decoded?.upiId
+            val msg = if (!detectedUpi.isNullOrBlank()) {
+                "Business QR saved & UPI ID detected: $detectedUpi"
             } else {
                 "Business QR saved. No UPI ID found inside QR — you can enter it manually below."
             }
@@ -627,36 +719,48 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
 
     fun removeCustomBusinessQr() {
         viewModelScope.launch {
-            val oldPath = settings.value.customQrImagePath
-            settingsStore.clearCustomQrImage()
-            if (oldPath.isNotBlank()) {
-                withContext(Dispatchers.IO) { runCatching { File(oldPath).delete() } }
-            }
-            emitMessage("Custom business QR removed")
+            runCatching {
+                val oldPath = settings.value.customQrImagePath
+                settingsStore.clearCustomQrImage()
+                if (oldPath.isNotBlank()) {
+                    withContext(Dispatchers.IO) { runCatching { File(oldPath).delete() } }
+                }
+            }.onSuccess { emitMessage("Custom business QR removed") }
+                .onFailure { emitMessage(it.message ?: "Could not remove custom QR") }
         }
     }
 
     fun updateLanguage(language: AppLanguage) {
-        viewModelScope.launch { settingsStore.updateLanguage(language) }
+        viewModelScope.launch { runCatching { settingsStore.updateLanguage(language) } }
     }
 
     fun updateThemeMode(mode: ThemeMode) {
-        viewModelScope.launch { settingsStore.updateThemeMode(mode) }
+        viewModelScope.launch { runCatching { settingsStore.updateThemeMode(mode) } }
     }
 
     fun setPin(newPin: String) {
+        ValidationUtils.validatePin(newPin)?.let {
+            emitMessage(it)
+            return
+        }
         viewModelScope.launch {
-            val (hash, salt) = CryptoUtils.hashPin(newPin)
-            settingsStore.setPinHash(hash, salt)
-            _isUnlocked.value = true
-            emitMessage("App PIN enabled")
+            runCatching {
+                val (hash, salt) = CryptoUtils.hashPin(newPin)
+                settingsStore.setPinHash(hash, salt)
+            }.onSuccess {
+                _isUnlocked.value = true
+                emitMessage("App PIN enabled")
+            }.onFailure {
+                emitMessage(it.message ?: "Failed to save App PIN")
+            }
         }
     }
 
     fun disablePin() {
         viewModelScope.launch {
-            settingsStore.clearPin()
-            emitMessage("App PIN disabled")
+            runCatching { settingsStore.clearPin() }
+                .onSuccess { emitMessage("App PIN disabled") }
+                .onFailure { emitMessage(it.message ?: "Failed to disable App PIN") }
         }
     }
 
@@ -668,25 +772,26 @@ class KhataProViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setBiometricEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsStore.setBiometricEnabled(enabled) }
+        viewModelScope.launch { runCatching { settingsStore.setBiometricEnabled(enabled) } }
     }
 
     fun setAutoBackupEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsStore.setAutoBackupEnabled(enabled) }
+        viewModelScope.launch { runCatching { settingsStore.setAutoBackupEnabled(enabled) } }
     }
 
     fun setAutoSmsOnPaymentEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsStore.setAutoSmsOnPaymentEnabled(enabled) }
+        viewModelScope.launch { runCatching { settingsStore.setAutoSmsOnPaymentEnabled(enabled) } }
     }
 
     fun setAutoWhatsAppOnPaymentEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsStore.setAutoWhatsAppOnPaymentEnabled(enabled) }
+        viewModelScope.launch { runCatching { settingsStore.setAutoWhatsAppOnPaymentEnabled(enabled) } }
     }
 
     fun updateMessageTemplates(reminder: String, receipt: String) {
         viewModelScope.launch {
-            settingsStore.updateMessageTemplates(reminder, receipt)
-            emitMessage("Message templates saved")
+            runCatching { settingsStore.updateMessageTemplates(reminder, receipt) }
+                .onSuccess { emitMessage("Message templates saved") }
+                .onFailure { emitMessage(it.message ?: "Failed to save message templates") }
         }
     }
 }

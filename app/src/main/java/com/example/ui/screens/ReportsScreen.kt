@@ -1,11 +1,13 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -29,9 +30,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,7 +42,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.dao.PartyWithSummary
@@ -49,13 +53,23 @@ import com.example.data.local.dao.TransactionWithParty
 import com.example.data.local.entity.PartyType
 import com.example.data.local.entity.PaymentMethod
 import com.example.data.local.entity.TransactionType
+import com.example.ui.components.AnimatedRupeeText
 import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GlassCard
+import com.example.ui.components.KhataBalancePill
+import com.example.ui.components.KhataPullToRefreshBox
+import com.example.ui.components.KhataTopAppBar
+import com.example.ui.components.LocalBottomBarScrollConnection
 import com.example.ui.components.SectionHeader
 import com.example.ui.i18n.LocalKhataStrings
+import com.example.ui.theme.KhataMotion
 import com.example.ui.theme.KhataNumericTypography
+import com.example.ui.theme.KhataTokens
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.pressScale
+import com.example.ui.theme.springScrollReveal
+import com.example.ui.theme.staggeredReveal
 import com.example.ui.viewmodel.KhataProViewModel
 import com.example.util.CommunicationUtils
 import com.example.util.DateUtils
@@ -92,8 +106,10 @@ fun ReportsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val strings = LocalKhataStrings.current
     val khataColors = LocalKhataColors.current
+    val bottomBarScrollConnection = LocalBottomBarScrollConnection.current
 
     var period by remember { mutableStateOf(ReportPeriod.MONTHLY) }
     var category by remember { mutableStateOf(ReportCategory.ALL) }
@@ -107,7 +123,11 @@ fun ReportsScreen(
             ReportPeriod.WEEKLY -> DateUtils.startOfWeekMillis(now) to DateUtils.endOfDayMillis(now)
             ReportPeriod.MONTHLY -> DateUtils.startOfMonthMillis(now) to DateUtils.endOfDayMillis(now)
             ReportPeriod.ALL_TIME -> 0L to Long.MAX_VALUE
-            ReportPeriod.CUSTOM -> DateUtils.startOfTodayMillis(customFromMillis) to DateUtils.endOfDayMillis(customToMillis)
+            ReportPeriod.CUSTOM -> {
+                val startMillis = minOf(customFromMillis, customToMillis)
+                val endMillis = maxOf(customFromMillis, customToMillis)
+                DateUtils.startOfTodayMillis(startMillis) to DateUtils.endOfDayMillis(endMillis)
+            }
         }
     }
 
@@ -156,34 +176,64 @@ fun ReportsScreen(
         "${DateUtils.formatShortDate(rangeFrom)} – ${DateUtils.formatShortDate(rangeTo)}"
     } else period.label
 
-    LazyColumn(
-        modifier = modifier
+    Scaffold(
+        modifier = modifier,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            if (onBack != null) {
+                KhataTopAppBar(
+                    title = strings.navReports,
+                    onBack = onBack,
+                    backTestTag = "reports_back_button"
+                )
+            }
+        }
+    ) { innerPadding ->
+    KhataPullToRefreshBox(
+        onRefresh = {},
+        modifier = Modifier
             .fillMaxSize()
-            .testTag("reports_screen"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(innerPadding)
     ) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onBack != null) {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("reports_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                    Spacer(Modifier.width(4.dp))
-                }
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (onBack == null) Modifier.nestedScroll(bottomBarScrollConnection) else Modifier)
+            .testTag("reports_screen"),
+        contentPadding = PaddingValues(
+            start = KhataTokens.ScreenPadding,
+            end = KhataTokens.ScreenPadding,
+            top = KhataTokens.SpaceMd,
+            bottom = 104.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(KhataTokens.SpaceMd)
+    ) {
+        if (onBack == null) {
+            item {
                 Text(text = strings.navReports, style = MaterialTheme.typography.headlineSmall)
             }
         }
 
         item {
+            val billsInteraction = remember { MutableInteractionSource() }
+            val stockInteraction = remember { MutableInteractionSource() }
+            val upiInteraction = remember { MutableInteractionSource() }
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth().staggeredReveal(0),
+                horizontalArrangement = Arrangement.spacedBy(KhataTokens.SpaceSm)
             ) {
                 OutlinedButton(
-                    onClick = onOpenBilling,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f).testTag("reports_open_billing"),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenBilling()
+                    },
+                    interactionSource = billsInteraction,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(KhataTokens.ButtonHeight)
+                        .pressScale(billsInteraction)
+                        .testTag("reports_open_billing"),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
                 ) {
                     Icon(Icons.Outlined.Receipt, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -191,9 +241,17 @@ fun ReportsScreen(
                     Text("Bills", style = MaterialTheme.typography.labelMedium)
                 }
                 OutlinedButton(
-                    onClick = onOpenInventory,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f).testTag("reports_open_inventory"),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenInventory()
+                    },
+                    interactionSource = stockInteraction,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(KhataTokens.ButtonHeight)
+                        .pressScale(stockInteraction)
+                        .testTag("reports_open_inventory"),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
                 ) {
                     Icon(Icons.Outlined.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -201,9 +259,17 @@ fun ReportsScreen(
                     Text("Stock", style = MaterialTheme.typography.labelMedium)
                 }
                 OutlinedButton(
-                    onClick = onOpenUpiQr,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f).testTag("reports_open_upi"),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenUpiQr()
+                    },
+                    interactionSource = upiInteraction,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(KhataTokens.ButtonHeight)
+                        .pressScale(upiInteraction)
+                        .testTag("reports_open_upi"),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
                 ) {
                     Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -255,27 +321,39 @@ fun ReportsScreen(
         }
 
         item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
+            GlassCard(modifier = Modifier.fillMaxWidth().staggeredReveal(1)) {
                 Text("${category.label} • $periodLabel", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
                         Text(strings.youGave, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(MoneyUtils.formatRupees(totalGave), style = KhataNumericTypography.cardAmount, color = khataColors.payable)
+                        AnimatedRupeeText(
+                            paise = totalGave,
+                            style = KhataNumericTypography.cardAmount,
+                            color = khataColors.payable,
+                            animateOnFirstLoad = true
+                        )
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(strings.youGot, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(MoneyUtils.formatRupees(totalGot), style = KhataNumericTypography.cardAmount, color = khataColors.receivable)
+                        AnimatedRupeeText(
+                            paise = totalGot,
+                            style = KhataNumericTypography.cardAmount,
+                            color = khataColors.receivable,
+                            animateOnFirstLoad = true
+                        )
                     }
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Net Cash Flow (${filteredTxns.size} entries)", style = MaterialTheme.typography.bodySmall)
                     val netFlow = totalGot - totalGave
-                    Text(
-                        text = MoneyUtils.formatRupees(netFlow, showSign = true),
+                    AnimatedRupeeText(
+                        paise = netFlow,
                         style = KhataNumericTypography.rowAmount,
-                        color = if (netFlow >= 0) khataColors.receivable else khataColors.payable
+                        color = if (netFlow >= 0) khataColors.receivable else khataColors.payable,
+                        showSign = true,
+                        animateOnFirstLoad = true
                     )
                 }
                 if (methodBreakdown.isNotEmpty()) {
@@ -285,7 +363,12 @@ fun ReportsScreen(
                     methodBreakdown.forEach { (method, sum) ->
                         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(method.displayName, style = MaterialTheme.typography.bodySmall)
-                            Text(MoneyUtils.formatRupees(sum), style = KhataNumericTypography.badgeAmount, color = khataColors.receivable)
+                            AnimatedRupeeText(
+                                paise = sum,
+                                style = KhataNumericTypography.badgeAmount,
+                                color = khataColors.receivable,
+                                animateOnFirstLoad = true
+                            )
                         }
                     }
                 }
@@ -293,15 +376,24 @@ fun ReportsScreen(
         }
 
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val pdfInteraction = remember { MutableInteractionSource() }
+            val csvInteraction = remember { MutableInteractionSource() }
+            val printInteraction = remember { MutableInteractionSource() }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KhataTokens.SpaceSm)) {
                 Button(
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.generateBusinessReportPdf(category.label, periodLabel, filteredTxns) { pdf ->
                             CommunicationUtils.shareFile(context, pdf, "application/pdf", "Share PDF Report")
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).testTag("export_pdf_report_button")
+                    interactionSource = pdfInteraction,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(KhataTokens.ButtonHeight)
+                        .pressScale(pdfInteraction)
+                        .testTag("export_pdf_report_button")
                 ) {
                     Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -309,6 +401,7 @@ fun ReportsScreen(
                 }
                 OutlinedButton(
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.exportCsv(
                             fromMillis = if (period == ReportPeriod.ALL_TIME) null else rangeFrom,
                             toMillis = if (period == ReportPeriod.ALL_TIME) null else rangeTo
@@ -316,8 +409,13 @@ fun ReportsScreen(
                             CommunicationUtils.shareFile(context, csv, "text/csv", "Share CSV Report")
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).testTag("export_csv_report_button")
+                    interactionSource = csvInteraction,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(KhataTokens.ButtonHeight)
+                        .pressScale(csvInteraction)
+                        .testTag("export_csv_report_button")
                 ) {
                     Icon(Icons.Outlined.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -325,12 +423,17 @@ fun ReportsScreen(
                 }
                 OutlinedButton(
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.generateBusinessReportPdf(category.label, periodLabel, filteredTxns) { pdf ->
-                            viewModel.pdfGenerator.printPdfFile(context, pdf, "KhataPro Report - $periodLabel")
+                            viewModel.pdfGenerator.printPdfFile(context, pdf, "Khata Pro Report - $periodLabel")
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    interactionSource = printInteraction,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(KhataTokens.ButtonHeight)
+                        .pressScale(printInteraction)
                 ) {
                     Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -343,12 +446,25 @@ fun ReportsScreen(
             item { SectionHeader(title = "${category.label} (${outstandingList.size})") }
             if (outstandingList.isEmpty()) {
                 item {
-                    EmptyStateView(icon = Icons.Outlined.Assessment, title = "All balances settled", subtitle = "No outstanding balances in this category.")
+                    EmptyStateView(
+                        icon = Icons.Outlined.Assessment,
+                        title = "All balances settled",
+                        subtitle = "No outstanding balances in this category.",
+                        actionLabel = "View All Entries",
+                        onAction = { category = ReportCategory.ALL }
+                    )
                 }
             } else {
                 items(outstandingList, key = { it.party.id }) { p ->
                     val bal = p.netBalancePaise
-                    GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp, onClick = { onOpenParty(p.party.id) }) {
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .springScrollReveal()
+                            .animateItem(placementSpec = KhataMotion.listPlacementSpring),
+                        cornerRadius = KhataTokens.CardRadius,
+                        onClick = { onOpenParty(p.party.id) }
+                    ) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(p.party.name, style = MaterialTheme.typography.titleSmall)
@@ -358,10 +474,12 @@ fun ReportsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Text(
-                                text = MoneyUtils.formatRupees(abs(bal)),
-                                style = KhataNumericTypography.rowAmount,
-                                color = if (bal > 0) khataColors.receivable else khataColors.payable
+                            Spacer(Modifier.width(KhataTokens.SpaceSm))
+                            KhataBalancePill(
+                                amountPaise = abs(bal),
+                                label = if (bal > 0) strings.youWillGet else strings.youWillGive,
+                                accentColor = if (bal > 0) khataColors.receivable else khataColors.payable,
+                                containerColor = if (bal > 0) khataColors.receivableContainer else khataColors.payableContainer
                             )
                         }
                     }
@@ -371,13 +489,26 @@ fun ReportsScreen(
             item { SectionHeader(title = "Entries in Report (${filteredTxns.size})") }
             if (filteredTxns.isEmpty()) {
                 item {
-                    EmptyStateView(icon = Icons.Outlined.Assessment, title = "No entries in this period", subtitle = "Try expanding the date range or switching report filters.")
+                    EmptyStateView(
+                        icon = Icons.Outlined.Assessment,
+                        title = "No entries in this period",
+                        subtitle = "Try expanding the date range or switching report filters.",
+                        actionLabel = if (period != ReportPeriod.ALL_TIME) "Show All Time" else null,
+                        onAction = if (period != ReportPeriod.ALL_TIME) { { period = ReportPeriod.ALL_TIME } } else null
+                    )
                 }
             } else {
                 items(filteredTxns, key = { it.transaction.id }) { item ->
                     val txn = item.transaction
                     val isGave = txn.type == TransactionType.YOU_GAVE.name
-                    GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp, onClick = { onOpenParty(txn.partyId) }) {
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .springScrollReveal()
+                            .animateItem(placementSpec = KhataMotion.listPlacementSpring),
+                        cornerRadius = KhataTokens.CardRadius,
+                        onClick = { onOpenParty(txn.partyId) }
+                    ) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.partyName, style = MaterialTheme.typography.titleSmall)
@@ -398,5 +529,7 @@ fun ReportsScreen(
                 }
             }
         }
+    }
+    }
     }
 }

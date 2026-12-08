@@ -3,17 +3,15 @@ package com.example.ui.screens
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -22,15 +20,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Call
@@ -65,11 +68,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,31 +83,38 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.data.local.AppSettings
 import com.example.data.local.entity.CommunicationLogEntity
 import com.example.data.local.entity.PartyType
 import com.example.data.local.entity.PaymentMethod
 import com.example.data.local.entity.TransactionType
+import com.example.data.repository.LedgerEntryWithRunningBalance
 import com.example.ui.components.AnimatedRupeeText
 import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateView
-import com.example.ui.components.GlassCard
-import com.example.ui.components.HeroGlassCard
+import com.example.ui.components.KhataPullToRefreshBox
 import com.example.ui.components.PartyAvatar
 import com.example.ui.components.StatusPill
 import com.example.ui.i18n.LocalKhataStrings
 import com.example.ui.theme.KhataMotion
 import com.example.ui.theme.KhataNumericTypography
+import com.example.ui.theme.KhataTokens
 import com.example.ui.theme.LocalKhataColors
 import com.example.ui.theme.pressScale
-import com.example.ui.theme.staggeredReveal
+import com.example.ui.theme.springScaleEntrance
+import com.example.ui.theme.springScrollReveal
 import com.example.ui.viewmodel.KhataProViewModel
 import com.example.util.CardImageGenerator
 import com.example.util.CommunicationUtils
@@ -112,7 +124,29 @@ import com.example.util.MoneyUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.abs
+
+private sealed interface ChatLedgerItem {
+    val key: String
+
+    data class DateHeader(val dayStartMillis: Long, val label: String) : ChatLedgerItem {
+        override val key: String = "date_$dayStartMillis"
+    }
+
+    data class Bubble(val entry: LedgerEntryWithRunningBalance) : ChatLedgerItem {
+        override val key: String = "txn_${entry.transaction.id}"
+    }
+}
+
+private fun formatChatDayLabel(dayStartMillis: Long, todayStartMillis: Long): String {
+    val diffDays = ((todayStartMillis - dayStartMillis) / 86_400_000L).toInt()
+    return when (diffDays) {
+        0 -> "Today"
+        1 -> "Yesterday"
+        else -> DateUtils.formatShortDate(dayStartMillis)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -126,6 +160,7 @@ fun PartyDetailScreen(
     onOpenUpiCollect: (partyId: Long, amountPaise: Long) -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val strings = LocalKhataStrings.current
     val khataColors = LocalKhataColors.current
 
@@ -134,6 +169,7 @@ fun PartyDetailScreen(
 
     val scope = rememberCoroutineScope()
     var menuExpanded by remember { mutableStateOf(false) }
+    var showToolsBar by remember { mutableStateOf(false) }
     var showEditPartyDialog by remember { mutableStateOf(false) }
     var showSettleConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -163,177 +199,236 @@ fun PartyDetailScreen(
     val party = summary?.party
     val currentNetBalance = summary?.netBalancePaise ?: 0L
 
+    // Build chronological WhatsApp-style chat timeline grouped by day (oldest -> newest)
+    val chatItems = remember(ledgerEntries) {
+        val todayStart = DateUtils.startOfTodayMillis()
+        val result = mutableListOf<ChatLedgerItem>()
+        var lastDayStart: Long? = null
+        for (entry in ledgerEntries) {
+            val dayStart = DateUtils.startOfTodayMillis(entry.transaction.timestamp)
+            if (dayStart != lastDayStart) {
+                result.add(ChatLedgerItem.DateHeader(dayStart, formatChatDayLabel(dayStart, todayStart)))
+                lastDayStart = dayStart
+            }
+            result.add(ChatLedgerItem.Bubble(entry))
+        }
+        result
+    }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(chatItems.size) {
+        if (chatItems.isNotEmpty()) {
+            listState.scrollToItem(chatItems.lastIndex)
+        }
+    }
+
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("party_detail_back")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = {
-                    if (party != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            PartyAvatar(
-                                name = party.name,
-                                imagePath = party.profileImagePath,
-                                size = 36.dp,
-                                isSupplier = party.type == PartyType.SUPPLIER.name
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(party.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    text = listOfNotNull(
-                                        party.phone.takeIf { it.isNotBlank() },
-                                        party.category.takeIf { it.isNotBlank() }
-                                    ).joinToString(" • ").ifBlank { party.type },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+            Column {
+                TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onBack()
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("party_detail_back")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
-                    } else {
-                        Text("Account")
-                    }
-                },
-                actions = {
-                    if (party != null) {
-                        if (party.phone.isNotBlank()) {
-                            IconButton(
-                                onClick = {
-                                    val opened = CommunicationUtils.openDialer(context, party.phone)
-                                    if (!opened) viewModel.emitMessage("Could not open dialer")
-                                },
-                                modifier = Modifier.testTag("party_call_button")
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Call,
-                                    contentDescription = "Call ${party.name}",
-                                    tint = MaterialTheme.colorScheme.primary
+                    },
+                    title = {
+                        if (party != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                PartyAvatar(
+                                    name = party.name,
+                                    imagePath = party.profileImagePath,
+                                    size = 34.dp,
+                                    isSupplier = party.type == PartyType.SUPPLIER.name
                                 )
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = party.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = listOfNotNull(
+                                            party.phone.takeIf { it.isNotBlank() },
+                                            party.category.takeIf { it.isNotBlank() }
+                                        ).joinToString(" • ").ifBlank { party.type },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
+                        } else {
+                            Text("Account", style = MaterialTheme.typography.titleMedium)
                         }
-                        Box {
-                            IconButton(
-                                onClick = { menuExpanded = true },
-                                modifier = Modifier.testTag("party_more_options_button")
-                            ) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "Account options")
+                    },
+                    actions = {
+                        if (party != null) {
+                            if (party.phone.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val opened = CommunicationUtils.openDialer(context, party.phone)
+                                        if (!opened) viewModel.emitMessage("Could not open dialer")
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("party_call_button")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Call,
+                                        contentDescription = "Call ${party.name}",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
-                            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (currentNetBalance == 0L) "Account Settled (₹0)" else "Mark Account Settled (₹0)",
-                                            color = if (currentNetBalance == 0L) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            } else {
-                                                khataColors.receivable
-                                            }
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Outlined.CheckCircle,
-                                            contentDescription = null,
-                                            tint = if (currentNetBalance == 0L) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            } else {
-                                                khataColors.receivable
-                                            }
-                                        )
-                                    },
-                                    enabled = currentNetBalance != 0L,
-                                    onClick = {
-                                        menuExpanded = false
-                                        showSettleConfirm = true
-                                    },
-                                    modifier = Modifier.testTag("menu_settle_account")
-                                )
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text("Edit Profile / Opening Balance") },
-                                    onClick = { menuExpanded = false; showEditPartyDialog = true }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (party.isArchived) "Restore Account" else "Archive Account") },
-                                    onClick = {
-                                        menuExpanded = false
-                                        viewModel.setPartyArchived(party.id, !party.isArchived)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Export CSV Ledger") },
-                                    onClick = {
-                                        menuExpanded = false
-                                        viewModel.exportCsv(partyId = party.id) { file ->
-                                            CommunicationUtils.shareFile(context, file, "text/csv", "Share Ledger CSV")
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("party_more_options_button")
+                                ) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Account options")
+                                }
+                                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (currentNetBalance == 0L) "Account Settled (₹0)" else "Mark Account Settled (₹0)",
+                                                color = if (currentNetBalance == 0L) {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                } else {
+                                                    khataColors.receivable
+                                                }
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.CheckCircle,
+                                                contentDescription = null,
+                                                tint = if (currentNetBalance == 0L) {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                } else {
+                                                    khataColors.receivable
+                                                }
+                                            )
+                                        },
+                                        enabled = currentNetBalance != 0L,
+                                        onClick = {
+                                            menuExpanded = false
+                                            showSettleConfirm = true
+                                        },
+                                        modifier = Modifier.testTag("menu_settle_account")
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Edit Profile / Opening Balance") },
+                                        onClick = { menuExpanded = false; showEditPartyDialog = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (party.isArchived) "Restore Account" else "Archive Account") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            viewModel.setPartyArchived(party.id, !party.isArchived)
                                         }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Delete Account", color = MaterialTheme.colorScheme.error) },
-                                    onClick = { menuExpanded = false; showDeleteConfirm = true }
-                                )
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Export CSV Ledger") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            viewModel.exportCsv(partyId = party.id) { file ->
+                                                CommunicationUtils.shareFile(context, file, "text/csv", "Share Ledger CSV")
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete Account", color = MaterialTheme.colorScheme.error) },
+                                        onClick = { menuExpanded = false; showDeleteConfirm = true }
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            )
+                )
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            }
         },
         bottomBar = {
             if (party != null) {
                 Surface(
-                    tonalElevation = 4.dp,
-                    shadowElevation = 6.dp
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        val gaveInteraction = remember { MutableInteractionSource() }
-                        val gotInteraction = remember { MutableInteractionSource() }
-                        Button(
-                            onClick = { onAddTransaction(party.id, TransactionType.YOU_GAVE) },
-                            interactionSource = gaveInteraction,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = khataColors.payable,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(14.dp),
+                    Column {
+                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .pressScale(gaveInteraction, pressedScale = 0.96f)
-                                .testTag("party_you_gave_button")
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("${strings.youGave} ₹")
-                        }
-                        Button(
-                            onClick = { onAddTransaction(party.id, TransactionType.YOU_GOT) },
-                            interactionSource = gotInteraction,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = khataColors.receivable,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .pressScale(gotInteraction, pressedScale = 0.96f)
-                                .testTag("party_you_got_button")
-                        ) {
-                            Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("${strings.youGot} ₹")
+                            val gaveInteraction = remember { MutableInteractionSource() }
+                            val gotInteraction = remember { MutableInteractionSource() }
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onAddTransaction(party.id, TransactionType.YOU_GAVE)
+                                },
+                                interactionSource = gaveInteraction,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = khataColors.payable,
+                                    contentColor = khataColors.onAction
+                                ),
+                                shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(KhataTokens.ButtonHeight)
+                                    .pressScale(gaveInteraction)
+                                    .testTag("party_you_gave_button")
+                            ) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("${strings.youGave} ₹", style = MaterialTheme.typography.labelLarge)
+                            }
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onAddTransaction(party.id, TransactionType.YOU_GOT)
+                                },
+                                interactionSource = gotInteraction,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = khataColors.receivable,
+                                    contentColor = khataColors.onAction
+                                ),
+                                shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(KhataTokens.ButtonHeight)
+                                    .pressScale(gotInteraction)
+                                    .testTag("party_you_got_button")
+                            ) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("${strings.youGot} ₹", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
                 }
@@ -350,21 +445,25 @@ fun PartyDetailScreen(
         val currentSummary = summary!!
         val netBalance = currentSummary.netBalancePaise
 
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .testTag("party_detail_screen"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .testTag("party_detail_screen")
         ) {
-            // Net Balance Hero Card
-            item {
-                HeroGlassCard(
-                    modifier = Modifier
-                        .staggeredReveal(0)
-                        .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
-                ) {
+            // Sleek Pinned Balance Header Strip (Navy Platinum)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(khataColors.heroStart, khataColors.heroEnd)
+                        )
+                    )
+                    .padding(horizontal = KhataTokens.ScreenPadding, vertical = KhataTokens.SpaceMd)
+                    .animateContentSize(animationSpec = KhataMotion.contentSizeSpring)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(KhataTokens.SpaceSm)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -377,436 +476,594 @@ fun PartyDetailScreen(
                                     netBalance < 0L -> strings.youWillGive
                                     else -> "Account Settled"
                                 },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color.White.copy(alpha = 0.8f)
+                                style = MaterialTheme.typography.labelMedium,
+                                color = khataColors.heroPlatinum
                             )
-                            Spacer(Modifier.height(4.dp))
                             AnimatedRupeeText(
                                 paise = abs(netBalance),
                                 style = KhataNumericTypography.heroAmount,
-                                color = Color.White,
+                                color = khataColors.onHero,
                                 animateOnFirstLoad = true
                             )
                         }
 
-                        if (netBalance != 0L) {
-                            val settleInteraction = remember { MutableInteractionSource() }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (netBalance != 0L) {
+                                val settleInteraction = remember { MutableInteractionSource() }
+                                Surface(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showSettleConfirm = true
+                                    },
+                                    interactionSource = settleInteraction,
+                                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                                    color = khataColors.heroSurfaceOverlay,
+                                    border = BorderStroke(1.dp, khataColors.heroBorder),
+                                    modifier = Modifier
+                                        .pressScale(settleInteraction)
+                                        .testTag("hero_settle_account_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CheckCircle,
+                                            contentDescription = "Mark Account Settled",
+                                            tint = khataColors.heroPositive,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = "Settle ₹0",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = khataColors.onHero
+                                        )
+                                    }
+                                }
+                            } else {
+                                StatusPill(
+                                    text = "Settled",
+                                    color = khataColors.heroPositive,
+                                    containerColor = khataColors.heroSurfaceOverlay
+                                )
+                            }
+
+                            val toggleInteraction = remember { MutableInteractionSource() }
                             Surface(
-                                onClick = { showSettleConfirm = true },
-                                interactionSource = settleInteraction,
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color.White.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showToolsBar = !showToolsBar
+                                },
+                                interactionSource = toggleInteraction,
+                                shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                                color = khataColors.heroSurfaceOverlay,
                                 modifier = Modifier
-                                    .pressScale(settleInteraction, pressedScale = 0.95f)
-                                    .testTag("hero_settle_account_button")
+                                    .pressScale(toggleInteraction)
+                                    .testTag("party_toggle_tools_button")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.CheckCircle,
-                                        contentDescription = "Mark Account Settled",
-                                        tint = Color(0xFF6EE7B7),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "Settle ₹0",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White
+                                        text = if (showToolsBar) "Hide" else "Tools",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = khataColors.onHero
+                                    )
+                                    Icon(
+                                        imageVector = if (showToolsBar) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = "Toggle account tools",
+                                        tint = khataColors.onHero,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                             }
-                        } else {
-                            StatusPill(
-                                text = "Settled ✓",
-                                color = Color(0xFF6EE7B7),
-                                containerColor = Color(0xFF0E3A2B)
-                            )
                         }
                     }
-                    if (netBalance == 0L) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "No money receivable or payable on this account",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.78f)
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
+
+                    // Compact Gave / Got / Opening Breakdown Row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.11f))
-                            .padding(12.dp),
+                            .clip(RoundedCornerShape(KhataTokens.ControlRadius))
+                            .background(khataColors.heroSurfaceOverlay)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("Opening", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
-                            Text(
-                                MoneyUtils.formatRupees(party.openingBalancePaise, showSign = true),
+                            Text("Opening", style = MaterialTheme.typography.labelSmall, color = khataColors.heroPlatinum)
+                            AnimatedRupeeText(
+                                paise = party.openingBalancePaise,
                                 style = KhataNumericTypography.badgeAmount,
-                                color = Color.White
+                                color = khataColors.onHero,
+                                showSign = true,
+                                animateOnFirstLoad = true
                             )
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Total Gave", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
+                            Text("Total Gave", style = MaterialTheme.typography.labelSmall, color = khataColors.heroPlatinum)
                             AnimatedRupeeText(
                                 paise = currentSummary.totalGivenPaise,
                                 style = KhataNumericTypography.badgeAmount,
-                                color = Color(0xFFFCA5A5)
+                                color = khataColors.heroNegative,
+                                animateOnFirstLoad = true
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("Total Got", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
+                            Text("Total Got", style = MaterialTheme.typography.labelSmall, color = khataColors.heroPlatinum)
                             AnimatedRupeeText(
                                 paise = currentSummary.totalReceivedPaise,
                                 style = KhataNumericTypography.badgeAmount,
-                                color = Color(0xFF6EE7B7)
+                                color = khataColors.heroPositive,
+                                animateOnFirstLoad = true
                             )
                         }
                     }
                 }
             }
 
-            // Collection Due Date Bar (OKCredit-style payment promise / due reminder bar)
-            item {
-                val dueMillis = party.nextDueDate
-                val todayStart = DateUtils.startOfTodayMillis()
-                val daysDiff = dueMillis?.let {
-                    ((DateUtils.startOfTodayMillis(it) - todayStart) / 86_400_000L).toInt()
-                }
-                GlassCard(
-                    cornerRadius = 16.dp,
-                    onClick = { showDueDateDialog = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .staggeredReveal(1)
-                        .testTag("party_due_date_bar")
-                ) {
+            // Quick Action Strip & Optional Due Date / Address Drawer
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp
+            ) {
+                Column {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Event,
-                                contentDescription = "Collection due date",
-                                tint = when {
-                                    daysDiff != null && daysDiff < 0 && netBalance > 0 -> khataColors.payable
-                                    daysDiff != null && daysDiff == 0 -> khataColors.warning
-                                    else -> MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = if (dueMillis != null) "Collection Due Date" else "Set Collection Due Date",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = dueMillis?.let { DateUtils.formatShortDate(it) }
-                                        ?: "Tap to schedule a payment reminder date",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (daysDiff != null) {
-                            val (pillText, pillColor, pillBg) = when {
-                                daysDiff < 0 -> Triple("Overdue ${abs(daysDiff)}d", khataColors.payable, khataColors.payableContainer)
-                                daysDiff == 0 -> Triple("Due Today", khataColors.warning, khataColors.warningContainer)
-                                else -> Triple("In ${daysDiff}d", khataColors.receivable, khataColors.receivableContainer)
-                            }
-                            StatusPill(text = pillText, color = pillColor, containerColor = pillBg)
-                        } else {
-                            Text(
-                                text = "Set Date",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Communication, Statement & UPI Action Strip
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .staggeredReveal(2)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PartyActionPill(
-                        icon = Icons.Outlined.Sms,
-                        label = strings.sendSms,
-                        onClick = {
-                            val tpl = settings.customReminderTemplate.ifBlank {
-                                CommunicationUtils.defaultReminderTemplate(settings.language)
-                            }
-                            reminderDraft = CommunicationUtils.renderTemplate(
-                                template = tpl,
-                                businessName = settings.businessName,
-                                customerName = party.name,
-                                amountPaise = abs(netBalance),
-                                balancePaise = netBalance,
-                                merchantUpiId = settings.merchantUpiId
-                            )
-                            reminderChannel = "SMS"
-                            showReminderPreview = true
-                        }
-                    )
-                    PartyActionPill(
-                        icon = Icons.Outlined.Share,
-                        label = strings.shareWhatsApp,
-                        onClick = {
-                            val tpl = settings.customReminderTemplate.ifBlank {
-                                CommunicationUtils.defaultReminderTemplate(settings.language)
-                            }
-                            reminderDraft = CommunicationUtils.renderTemplate(
-                                template = tpl,
-                                businessName = settings.businessName,
-                                customerName = party.name,
-                                amountPaise = abs(netBalance),
-                                balancePaise = netBalance,
-                                merchantUpiId = settings.merchantUpiId
-                            )
-                            reminderChannel = "WHATSAPP"
-                            showReminderPreview = true
-                        }
-                    )
-                    PartyActionPill(
-                        icon = Icons.Outlined.PictureAsPdf,
-                        label = strings.exportPdf,
-                        onClick = {
-                            viewModel.generatePartyStatementPdf(party.id) { pdf ->
-                                CommunicationUtils.shareFile(
-                                    context,
-                                    pdf,
-                                    "application/pdf",
-                                    "Share Account Statement",
-                                    "Account statement for ${party.name} from ${settings.businessName}"
-                                )
-                            }
-                        }
-                    )
-                    PartyActionPill(
-                        icon = Icons.Outlined.Print,
-                        label = strings.print,
-                        onClick = {
-                            viewModel.generatePartyStatementPdf(party.id) { pdf ->
-                                viewModel.pdfGenerator.printPdfFile(context, pdf, "KhataPro Statement - ${party.name}")
-                            }
-                        }
-                    )
-                    PartyActionPill(
-                        icon = Icons.Outlined.QrCode2,
-                        label = "UPI Collect",
-                        onClick = { onOpenUpiCollect(party.id, abs(netBalance)) }
-                    )
-                    PartyActionPill(
-                        icon = Icons.Outlined.CreditCard,
-                        label = "Balance Card",
-                        onClick = {
-                            scope.launch {
-                                val file = withContext(Dispatchers.IO) {
-                                    CardImageGenerator.saveBalanceDueCardPng(
-                                        context = context,
-                                        businessName = settings.businessName,
-                                        businessPhone = settings.businessPhone,
-                                        partyName = party.name,
-                                        netBalancePaise = netBalance,
-                                        dueDateMillis = party.nextDueDate,
-                                        merchantUpiId = settings.merchantUpiId
-                                    )
-                                }
-                                if (file != null) {
-                                    val ok = CommunicationUtils.shareFile(
-                                        context = context,
-                                        file = file,
-                                        mimeType = "image/png",
-                                        chooserTitle = "Share Payment Balance Card",
-                                        caption = "Balance statement from ${settings.businessName} for ${party.name}: ${MoneyUtils.formatRupees(abs(netBalance))}"
-                                    )
-                                    viewModel.recordCommunication(
-                                        CommunicationLogEntity(
-                                            partyId = party.id,
-                                            partyName = party.name,
-                                            channel = "SHARESHEET",
-                                            messageType = "BALANCE_CARD",
-                                            recipientPhone = party.phone,
-                                            messagePreview = "Shared Balance Card PNG (${MoneyUtils.formatRupees(abs(netBalance))})",
-                                            status = if (ok) "SHARESHEET_OPENED" else "FAILED"
-                                        )
-                                    )
-                                } else {
-                                    viewModel.emitMessage("Could not generate balance card image")
-                                }
-                            }
-                        }
-                    )
-                }
-            }
-
-            if (party.address.isNotBlank()) {
-                item {
-                    Text(
-                        text = "Address: ${party.address}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Ledger Entries Header
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .staggeredReveal(3),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Ledger History (${ledgerEntries.size})",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "Tap any entry to edit",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (ledgerEntries.isEmpty()) {
-                item {
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        EmptyStateView(
-                            icon = Icons.AutoMirrored.Outlined.ReceiptLong,
-                            title = "No transactions yet",
-                            subtitle = "Use You Gave ₹ or You Got ₹ below to record credit or payment entries."
-                        )
-                    }
-                }
-            } else {
-                // Display newest first while retaining exact chronological running balance on each entry
-                val reversedEntries = ledgerEntries.asReversed()
-                items(
-                    items = reversedEntries,
-                    key = { it.transaction.id },
-                    contentType = { "ledger_entry" }
-                ) { entry ->
-                    val txn = entry.transaction
-                    val isGave = txn.type == TransactionType.YOU_GAVE.name
-                    val accent = if (isGave) khataColors.payable else khataColors.receivable
-                    val bg = if (isGave) khataColors.payableContainer else khataColors.receivableContainer
-                    val formattedDateTime = remember(txn.timestamp) { DateUtils.formatDateTime(txn.timestamp) }
-                    val methodDisplayName = remember(txn.paymentMethod) { PaymentMethod.fromString(txn.paymentMethod).displayName }
-
-                    GlassCard(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .animateItem(
-                                fadeInSpec = tween(200, easing = KhataMotion.EmphasizedDecelerate),
-                                fadeOutSpec = tween(150),
-                                placementSpec = KhataMotion.listPlacementSpring
-                            )
-                            .testTag("ledger_entry_${txn.id}"),
-                        cornerRadius = 16.dp,
-                        onClick = { onOpenTransaction(txn.id) }
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = formattedDateTime,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant
-                                    ) {
-                                        Text(
-                                            text = methodDisplayName,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    if (!txn.attachmentPath.isNullOrBlank()) {
-                                        Spacer(Modifier.width(4.dp))
-                                        Icon(
-                                            Icons.Outlined.AttachFile,
-                                            contentDescription = "Receipt attached",
-                                            modifier = Modifier.size(14.dp),
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                                if (txn.description.isNotBlank()) {
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(txn.description, style = MaterialTheme.typography.titleSmall)
-                                }
-                                if (txn.note.isNotBlank()) {
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = "Note: ${txn.note}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
-                                    )
-                                }
-                                if (txn.referenceNumber.isNotBlank()) {
-                                    Text(
-                                        text = "Ref: ${txn.referenceNumber}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                txn.dueDate?.let { due ->
-                                    Text(
-                                        text = "Due: ${DateUtils.formatShortDate(due)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (due < System.currentTimeMillis() && netBalance > 0) khataColors.payable else khataColors.warning
+                        PartyActionPill(
+                            icon = Icons.Outlined.Event,
+                            label = party.nextDueDate?.let { "Due ${DateUtils.formatShortDate(it)}" } ?: "Due Date",
+                            onClick = { showDueDateDialog = true },
+                            modifier = Modifier.testTag("party_due_date_bar")
+                        )
+                        PartyActionPill(
+                            icon = Icons.Outlined.PictureAsPdf,
+                            label = strings.exportPdf,
+                            onClick = {
+                                viewModel.generatePartyStatementPdf(party.id) { pdf ->
+                                    CommunicationUtils.shareFile(
+                                        context,
+                                        pdf,
+                                        "application/pdf",
+                                        "Share Account Statement",
+                                        "Account statement for ${party.name} from ${settings.businessName}"
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Column(horizontalAlignment = Alignment.End) {
-                                Surface(color = bg, shape = RoundedCornerShape(10.dp)) {
+                        )
+                        PartyActionPill(
+                            icon = Icons.Outlined.QrCode2,
+                            label = "UPI Collect",
+                            onClick = { onOpenUpiCollect(party.id, abs(netBalance)) }
+                        )
+                        PartyActionPill(
+                            icon = Icons.Outlined.Sms,
+                            label = strings.sendSms,
+                            onClick = {
+                                val tpl = settings.customReminderTemplate.ifBlank {
+                                    CommunicationUtils.defaultReminderTemplate(settings.language)
+                                }
+                                reminderDraft = CommunicationUtils.renderTemplate(
+                                    template = tpl,
+                                    businessName = settings.businessName,
+                                    customerName = party.name,
+                                    amountPaise = abs(netBalance),
+                                    balancePaise = netBalance,
+                                    merchantUpiId = settings.merchantUpiId
+                                )
+                                reminderChannel = "SMS"
+                                showReminderPreview = true
+                            }
+                        )
+                        PartyActionPill(
+                            icon = Icons.Outlined.Share,
+                            label = strings.shareWhatsApp,
+                            onClick = {
+                                val tpl = settings.customReminderTemplate.ifBlank {
+                                    CommunicationUtils.defaultReminderTemplate(settings.language)
+                                }
+                                reminderDraft = CommunicationUtils.renderTemplate(
+                                    template = tpl,
+                                    businessName = settings.businessName,
+                                    customerName = party.name,
+                                    amountPaise = abs(netBalance),
+                                    balancePaise = netBalance,
+                                    merchantUpiId = settings.merchantUpiId
+                                )
+                                reminderChannel = "WHATSAPP"
+                                showReminderPreview = true
+                            }
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showToolsBar,
+                        enter = expandVertically(animationSpec = KhataMotion.emphasizedTween(280)) + fadeIn(tween(200)),
+                        exit = shrinkVertically(animationSpec = tween(220)) + fadeOut(tween(150))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PartyActionPill(
+                                    icon = Icons.Outlined.Print,
+                                    label = strings.print,
+                                    onClick = {
+                                        viewModel.generatePartyStatementPdf(party.id) { pdf ->
+                                            viewModel.pdfGenerator.printPdfFile(context, pdf, "KhataPro Statement - ${party.name}")
+                                        }
+                                    }
+                                )
+                                PartyActionPill(
+                                    icon = Icons.Outlined.CreditCard,
+                                    label = "Balance Card",
+                                    onClick = {
+                                        scope.launch {
+                                            val file = withContext(Dispatchers.IO) {
+                                                CardImageGenerator.saveBalanceDueCardPng(
+                                                    context = context,
+                                                    businessName = settings.businessName,
+                                                    businessPhone = settings.businessPhone,
+                                                    partyName = party.name,
+                                                    netBalancePaise = netBalance,
+                                                    dueDateMillis = party.nextDueDate,
+                                                    merchantUpiId = settings.merchantUpiId
+                                                )
+                                            }
+                                            if (file != null) {
+                                                val ok = CommunicationUtils.shareFile(
+                                                    context = context,
+                                                    file = file,
+                                                    mimeType = "image/png",
+                                                    chooserTitle = "Share Payment Balance Card",
+                                                    caption = "Balance statement from ${settings.businessName} for ${party.name}: ${MoneyUtils.formatRupees(abs(netBalance))}"
+                                                )
+                                                viewModel.recordCommunication(
+                                                    CommunicationLogEntity(
+                                                        partyId = party.id,
+                                                        partyName = party.name,
+                                                        channel = "SHARESHEET",
+                                                        messageType = "BALANCE_CARD",
+                                                        recipientPhone = party.phone,
+                                                        messagePreview = "Shared Balance Card PNG (${MoneyUtils.formatRupees(abs(netBalance))})",
+                                                        status = if (ok) "SHARESHEET_OPENED" else "FAILED"
+                                                    )
+                                                )
+                                            } else {
+                                                viewModel.emitMessage("Could not generate balance card image")
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                            if (party.address.isNotBlank()) {
+                                Text(
+                                    text = "Address: ${party.address}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+
+            // WhatsApp-Style Chat Ledger Stream
+            KhataPullToRefreshBox(
+                onRefresh = {},
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(
+                        if (khataColors.isDark) {
+                            MaterialTheme.colorScheme.background
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        }
+                    )
+            ) {
+                if (chatItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(KhataTokens.HeroRadius),
+                            color = khataColors.glassSurface,
+                            border = BorderStroke(1.dp, khataColors.glassBorder)
+                        ) {
+                            EmptyStateView(
+                                icon = Icons.AutoMirrored.Outlined.ReceiptLong,
+                                title = "No transactions yet",
+                                subtitle = "Use You Gave ₹ or You Got ₹ below to start recording entries in this chat ledger."
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Subtle Ledger Info Pill at the top of the chat thread
+                        item(key = "chat_thread_hint") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                ) {
                                     Text(
-                                        text = "${if (isGave) "-" else "+"}${MoneyUtils.formatRupees(txn.amountPaise)}",
-                                        style = KhataNumericTypography.rowAmount,
-                                        color = accent,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        text = "${ledgerEntries.size} entries • Tap any bubble to edit",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                     )
                                 }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "Bal: ${MoneyUtils.formatRupees(abs(entry.runningBalancePaise))}" +
-                                        when {
-                                            entry.runningBalancePaise > 0 -> " Dr"
-                                            entry.runningBalancePaise < 0 -> " Cr"
-                                            else -> ""
-                                        },
-                                    style = KhataNumericTypography.badgeAmount,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            }
+                        }
+
+                        items(
+                            items = chatItems,
+                            key = { it.key },
+                            contentType = { if (it is ChatLedgerItem.DateHeader) "date_header" else "chat_bubble" }
+                        ) { item ->
+                            when (item) {
+                                is ChatLedgerItem.DateHeader -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                            .animateItem(placementSpec = KhataMotion.listPlacementSpring),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                                        ) {
+                                            Text(
+                                                text = item.label,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                is ChatLedgerItem.Bubble -> {
+                                    val entry = item.entry
+                                    val txn = entry.transaction
+                                    val isGave = txn.type == TransactionType.YOU_GAVE.name
+                                    val accent = if (isGave) khataColors.payable else khataColors.receivable
+                                    val bubbleBg = if (isGave) {
+                                        if (khataColors.isDark) khataColors.payableContainer.copy(alpha = 0.55f)
+                                        else khataColors.payableContainer.copy(alpha = 0.72f)
+                                    } else {
+                                        if (khataColors.isDark) khataColors.receivableContainer.copy(alpha = 0.55f)
+                                        else MaterialTheme.colorScheme.surface
+                                    }
+                                    val bubbleBorder = if (isGave) {
+                                        khataColors.payable.copy(alpha = 0.28f)
+                                    } else {
+                                        khataColors.receivable.copy(alpha = 0.30f)
+                                    }
+                                    val bubbleShape = remember(isGave) {
+                                        if (isGave) {
+                                            // Outgoing / Right-aligned WhatsApp bubble tail top-right
+                                            RoundedCornerShape(
+                                                topStart = 16.dp,
+                                                topEnd = 4.dp,
+                                                bottomEnd = 16.dp,
+                                                bottomStart = 16.dp
+                                            )
+                                        } else {
+                                            // Incoming / Left-aligned WhatsApp bubble tail top-left
+                                            RoundedCornerShape(
+                                                topStart = 4.dp,
+                                                topEnd = 16.dp,
+                                                bottomEnd = 16.dp,
+                                                bottomStart = 16.dp
+                                            )
+                                        }
+                                    }
+                                    val timeLabel = remember(txn.timestamp) { DateUtils.formatTimeOnly(txn.timestamp) }
+                                    val methodLabel = remember(txn.paymentMethod) { PaymentMethod.fromString(txn.paymentMethod).displayName }
+                                    val attachmentFile = remember(txn.attachmentPath) {
+                                        txn.attachmentPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                                    }
+                                    val bubbleInteraction = remember { MutableInteractionSource() }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .springScrollReveal(slideOffset = 14.dp, initialScale = 0.95f)
+                                            .animateItem(
+                                                fadeInSpec = tween(220, easing = KhataMotion.EmphasizedDecelerate),
+                                                fadeOutSpec = tween(150),
+                                                placementSpec = KhataMotion.listPlacementSpring
+                                            ),
+                                        horizontalArrangement = if (isGave) Arrangement.End else Arrangement.Start
+                                    ) {
+                                        Surface(
+                                            onClick = { onOpenTransaction(txn.id) },
+                                            interactionSource = bubbleInteraction,
+                                            shape = bubbleShape,
+                                            color = bubbleBg,
+                                            border = BorderStroke(1.dp, bubbleBorder),
+                                            tonalElevation = 0.dp,
+                                            shadowElevation = 0.dp,
+                                            modifier = Modifier
+                                                .widthIn(min = 186.dp, max = 294.dp)
+                                                .pressScale(bubbleInteraction)
+                                                .testTag("ledger_entry_${txn.id}")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                // Top Row: Direction icon + Rupee Amount + Payment Mode Pill
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(22.dp)
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .background(accent.copy(alpha = 0.14f)),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (isGave) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                                                                contentDescription = if (isGave) strings.youGave else strings.youGot,
+                                                                tint = accent,
+                                                                modifier = Modifier.size(13.dp)
+                                                            )
+                                                        }
+                                                        Spacer(Modifier.width(7.dp))
+                                                        Text(
+                                                            text = "${if (isGave) "-" else "+"}${MoneyUtils.formatRupees(txn.amountPaise)}",
+                                                            style = KhataNumericTypography.cardAmount,
+                                                            color = accent,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                                                    ) {
+                                                        Text(
+                                                            text = methodLabel,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+
+                                                // Description / Note / Reference / Due Date
+                                                if (txn.description.isNotBlank()) {
+                                                    Text(
+                                                        text = txn.description,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                                if (txn.note.isNotBlank()) {
+                                                    Text(
+                                                        text = txn.note,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
+                                                    )
+                                                }
+                                                if (txn.referenceNumber.isNotBlank()) {
+                                                    Text(
+                                                        text = "Ref: ${txn.referenceNumber}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                                txn.dueDate?.let { due ->
+                                                    Text(
+                                                        text = "Due: ${DateUtils.formatShortDate(due)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (due < System.currentTimeMillis() && netBalance > 0) khataColors.payable else khataColors.warning
+                                                    )
+                                                }
+
+                                                // Optional Receipt Attachment Thumbnail
+                                                if (attachmentFile != null) {
+                                                    AsyncImage(
+                                                        model = attachmentFile,
+                                                        contentDescription = "Attached bill receipt",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(104.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                    )
+                                                } else if (!txn.attachmentPath.isNullOrBlank()) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            Icons.Outlined.AttachFile,
+                                                            contentDescription = "Receipt attached",
+                                                            modifier = Modifier.size(13.dp),
+                                                            tint = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text(
+                                                            text = "Attachment",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                }
+
+                                                // Bottom Metadata Row: Running Balance + Time (WhatsApp footer style)
+                                                HorizontalDivider(
+                                                    thickness = 0.5.dp,
+                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = when {
+                                                            entry.runningBalancePaise > 0 ->
+                                                                "Bal: ${MoneyUtils.formatRupees(entry.runningBalancePaise)} Due"
+                                                            entry.runningBalancePaise < 0 ->
+                                                                "Bal: ${MoneyUtils.formatRupees(abs(entry.runningBalancePaise))} Adv"
+                                                            else -> "Bal: ₹0 Settled"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Text(
+                                                        text = timeLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -819,9 +1076,15 @@ fun PartyDetailScreen(
         PartyEditorDialog(
             initialParty = party,
             onDismiss = { showEditPartyDialog = false },
-            onSave = { updated ->
-                viewModel.saveParty(updated)
-                showEditPartyDialog = false
+            onSave = { updated, onResult ->
+                viewModel.saveParty(
+                    party = updated,
+                    onSaved = {
+                        onResult(null)
+                        showEditPartyDialog = false
+                    },
+                    onError = { err -> onResult(err) }
+                )
             }
         )
     }
@@ -829,78 +1092,82 @@ fun PartyDetailScreen(
     if (showSettleConfirm && party != null && currentNetBalance != 0L) {
         var settlementMethod by remember { mutableStateOf(PaymentMethod.CASH) }
         var settlementNote by remember { mutableStateOf("") }
-        var sendSettleSms by remember(settings.autoSmsOnPaymentEnabled, party.phone) {
-            mutableStateOf(settings.autoSmsOnPaymentEnabled && party.phone.isNotBlank())
-        }
-        var sendSettleWhatsApp by remember(settings.autoWhatsAppOnPaymentEnabled) {
-            mutableStateOf(settings.autoWhatsAppOnPaymentEnabled)
-        }
+        var isSettling by remember { mutableStateOf(false) }
+        val autoSmsEnabled = settings.autoSmsOnPaymentEnabled && party.phone.isNotBlank()
+        val autoWhatsAppEnabled = settings.autoWhatsAppOnPaymentEnabled
         val formattedAmt = MoneyUtils.formatRupees(abs(currentNetBalance))
         val isReceivable = currentNetBalance > 0L
 
         fun performSettlement(allowDirectSms: Boolean) {
+            if (isSettling) return
+            isSettling = true
+            val shouldSms = allowDirectSms && autoSmsEnabled
+            val shouldWa = autoWhatsAppEnabled
             viewModel.settlePartyAccount(
                 partyId = party.id,
-                currentNetBalancePaise = currentNetBalance,
                 paymentMethod = settlementMethod,
-                note = settlementNote
+                note = settlementNote,
+                onSettled = { settled ->
+                    if (shouldSms || shouldWa) {
+                        val template = settings.customReceiptTemplate.ifBlank {
+                            CommunicationUtils.defaultReceiptTemplate(settings.language)
+                        }
+                        val rendered = CommunicationUtils.renderTemplate(
+                            template = template,
+                            businessName = settings.businessName,
+                            customerName = party.name,
+                            amountPaise = settled.settledAmountPaise,
+                            balancePaise = 0L,
+                            dateMillis = System.currentTimeMillis(),
+                            method = settlementMethod.displayName,
+                            note = settlementNote.ifBlank { "Account Settled (₹0)" },
+                            merchantUpiId = settings.merchantUpiId
+                        )
+                        if (shouldSms) {
+                            val smsRes = CommunicationUtils.sendDirectSms(context, party.phone, rendered)
+                            viewModel.recordCommunication(
+                                CommunicationLogEntity(
+                                    partyId = party.id,
+                                    partyName = party.name,
+                                    channel = "SMS_DIRECT",
+                                    messageType = "ACCOUNT_SETTLED",
+                                    recipientPhone = party.phone,
+                                    messagePreview = rendered,
+                                    status = if (smsRes == DirectSmsResult.SENT) "SENT_DIRECT_SMS" else smsRes.name
+                                )
+                            )
+                        }
+                        if (shouldWa) {
+                            val waStatus = CommunicationUtils.shareViaWhatsAppOrChooser(
+                                context = context,
+                                phone = party.phone,
+                                message = rendered,
+                                title = "Share Settlement Receipt"
+                            )
+                            viewModel.recordCommunication(
+                                CommunicationLogEntity(
+                                    partyId = party.id,
+                                    partyName = party.name,
+                                    channel = "WHATSAPP_SHARE",
+                                    messageType = "ACCOUNT_SETTLED",
+                                    recipientPhone = party.phone,
+                                    messagePreview = rendered,
+                                    status = waStatus
+                                )
+                            )
+                        }
+                    }
+                },
+                onFinished = {
+                    isSettling = false
+                    showSettleConfirm = false
+                }
             )
-            val shouldSms = allowDirectSms && sendSettleSms && party.phone.isNotBlank()
-            val shouldWa = sendSettleWhatsApp
-            if (shouldSms || shouldWa) {
-                val template = settings.customReceiptTemplate.ifBlank {
-                    CommunicationUtils.defaultReceiptTemplate(settings.language)
-                }
-                val rendered = CommunicationUtils.renderTemplate(
-                    template = template,
-                    businessName = settings.businessName,
-                    customerName = party.name,
-                    amountPaise = abs(currentNetBalance),
-                    balancePaise = 0L,
-                    dateMillis = System.currentTimeMillis(),
-                    method = settlementMethod.displayName,
-                    note = settlementNote.ifBlank { "Account Settled (₹0)" },
-                    merchantUpiId = settings.merchantUpiId
-                )
-                if (shouldSms) {
-                    val smsRes = CommunicationUtils.sendDirectSms(context, party.phone, rendered)
-                    viewModel.recordCommunication(
-                        CommunicationLogEntity(
-                            partyId = party.id,
-                            partyName = party.name,
-                            channel = "SMS_DIRECT",
-                            messageType = "ACCOUNT_SETTLED",
-                            recipientPhone = party.phone,
-                            messagePreview = rendered,
-                            status = if (smsRes == DirectSmsResult.SENT) "SENT_DIRECT_SMS" else smsRes.name
-                        )
-                    )
-                }
-                if (shouldWa) {
-                    val waStatus = CommunicationUtils.shareViaWhatsAppOrChooser(
-                        context = context,
-                        phone = party.phone,
-                        message = rendered,
-                        title = "Share Settlement Receipt"
-                    )
-                    viewModel.recordCommunication(
-                        CommunicationLogEntity(
-                            partyId = party.id,
-                            partyName = party.name,
-                            channel = "WHATSAPP_SHARE",
-                            messageType = "ACCOUNT_SETTLED",
-                            recipientPhone = party.phone,
-                            messagePreview = rendered,
-                            status = waStatus
-                        )
-                    )
-                }
-            }
-            showSettleConfirm = false
         }
 
         AlertDialog(
-            onDismissRequest = { showSettleConfirm = false },
+            onDismissRequest = { if (!isSettling) showSettleConfirm = false },
+            modifier = Modifier.springScaleEntrance(),
             icon = {
                 Icon(
                     Icons.Outlined.CheckCircle,
@@ -913,9 +1180,9 @@ fun PartyDetailScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = if (isReceivable) {
-                            "This account has $formattedAmt receivable. Marking it settled will record a final payment of $formattedAmt so the balance becomes ₹0 with no money receivable or payable."
+                            "This account has $formattedAmt receivable. Marking it settled will record a final payment of $formattedAmt so the balance becomes ₹0."
                         } else {
-                            "This account has $formattedAmt payable. Marking it settled will record a final payment of $formattedAmt so the balance becomes ₹0 with no money receivable or payable."
+                            "This account has $formattedAmt payable. Marking it settled will record a final payment of $formattedAmt so the balance becomes ₹0."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -948,38 +1215,14 @@ fun PartyDetailScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (party.phone.isNotBlank()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Send Direct SMS", style = MaterialTheme.typography.bodyMedium)
-                            Switch(
-                                checked = sendSettleSms,
-                                onCheckedChange = { sendSettleSms = it },
-                                modifier = Modifier.testTag("settle_direct_sms_switch")
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Send on WhatsApp too", style = MaterialTheme.typography.bodyMedium)
-                        Switch(
-                            checked = sendSettleWhatsApp,
-                            onCheckedChange = { sendSettleWhatsApp = it },
-                            modifier = Modifier.testTag("settle_whatsapp_switch")
-                        )
-                    }
                 }
             },
             confirmButton = {
                 Button(
+                    enabled = !isSettling,
                     onClick = {
-                        if (sendSettleSms && party.phone.isNotBlank()) {
+                        if (isSettling) return@Button
+                        if (autoSmsEnabled) {
                             runWithSmsPermission { granted -> performSettlement(allowDirectSms = granted) }
                         } else {
                             performSettlement(allowDirectSms = false)
@@ -987,35 +1230,74 @@ fun PartyDetailScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = khataColors.receivable,
-                        contentColor = Color.White
+                        contentColor = khataColors.onAction
                     ),
                     modifier = Modifier.testTag("confirm_settle_account_button")
                 ) {
-                    Text("Mark Settled (₹0)")
+                    Text(if (isSettling) "Settling..." else "Mark Settled (₹0)")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSettleConfirm = false }) { Text("Cancel") }
+                TextButton(
+                    enabled = !isSettling,
+                    onClick = { showSettleConfirm = false }
+                ) { Text("Cancel") }
             }
         )
     }
 
     if (showDeleteConfirm && party != null) {
+        val hasOutstanding = currentNetBalance != 0L
+        val balanceDirection = if (currentNetBalance > 0L) "receivable" else "payable"
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
+            modifier = Modifier.springScaleEntrance(),
             title = { Text("Delete ${party.name}?") },
-            text = { Text("This will permanently remove this account and all associated ledger entries. Consider Archiving instead to preserve history.") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (hasOutstanding) {
+                        Text(
+                            text = "Warning: This account has an outstanding balance of ${MoneyUtils.formatRupees(abs(currentNetBalance))} ($balanceDirection) across ${ledgerEntries.size} ledger entry(s).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else if (ledgerEntries.isNotEmpty()) {
+                        Text(
+                            text = "This account has ${ledgerEntries.size} historical ledger entry(s).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = "Deleting permanently removes this account and all its ledger entries (existing invoices will be kept without an account link). Archive instead to keep your financial history intact.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         showDeleteConfirm = false
                         viewModel.deleteParty(party.id, onDeleted = onBack)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_party_button")
                 ) { Text("Delete Permanently") }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!party.isArchived) {
+                        TextButton(
+                            onClick = {
+                                showDeleteConfirm = false
+                                viewModel.setPartyArchived(party.id, true)
+                                onBack()
+                            }
+                        ) { Text("Archive Instead") }
+                    }
+                    TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+                }
             }
         )
     }
@@ -1023,6 +1305,7 @@ fun PartyDetailScreen(
     if (showReminderPreview && party != null) {
         AlertDialog(
             onDismissRequest = { showReminderPreview = false },
+            modifier = Modifier.springScaleEntrance(),
             title = {
                 Text(if (reminderChannel == "SMS") "Send Direct SMS Reminder" else "Preview WhatsApp Message")
             },
@@ -1123,6 +1406,7 @@ fun PartyDetailScreen(
         val todayStart = DateUtils.startOfTodayMillis()
         AlertDialog(
             onDismissRequest = { showDueDateDialog = false },
+            modifier = Modifier.springScaleEntrance(),
             title = { Text("Collection Due Date") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1182,15 +1466,26 @@ fun PartyDetailScreen(
 private fun PartyActionPill(
     icon: ImageVector,
     label: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val haptic = LocalHapticFeedback.current
     OutlinedButton(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(KhataTokens.ControlRadius),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        modifier = modifier
+            .heightIn(min = 38.dp)
+            .minimumInteractiveComponentSize()
+            .pressScale(interactionSource)
     ) {
-        Icon(icon, contentDescription = label, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
+        Icon(icon, contentDescription = label, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(5.dp))
         Text(label, style = MaterialTheme.typography.labelMedium)
     }
 }

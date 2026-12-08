@@ -3,13 +3,16 @@ package com.example.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,32 +24,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,10 +53,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -73,8 +72,13 @@ import com.example.data.local.entity.TransactionType
 import com.example.data.repository.SaveTransactionResult
 import com.example.ui.components.GlassCard
 import com.example.ui.components.HeroGlassCard
+import com.example.ui.components.KhataPullToRefreshBox
+import com.example.ui.components.KhataTopAppBar
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.KhataTokens
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.pressScale
+import com.example.ui.theme.staggeredReveal
 import com.example.ui.viewmodel.KhataProViewModel
 import com.example.util.CommunicationUtils
 import com.example.util.MoneyUtils
@@ -92,6 +96,7 @@ fun UpiQrScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val khataColors = LocalKhataColors.current
 
     var upiIdInput by remember(settings.merchantUpiId) { mutableStateOf(settings.merchantUpiId) }
@@ -125,8 +130,11 @@ fun UpiQrScreen(
 
     val selectedPartySummary = activeParties.firstOrNull { it.party.id == selectedPartyId }
     val selectedParty = selectedPartySummary?.party
-    var sendInstantSms by remember(settings.autoSmsOnPaymentEnabled) { mutableStateOf(settings.autoSmsOnPaymentEnabled) }
+    val sendInstantSms = settings.autoSmsOnPaymentEnabled
+    val sendInstantWhatsApp = settings.autoWhatsAppOnPaymentEnabled
+    var isRecordingPayment by remember { mutableStateOf(false) }
     val amountPaise = MoneyUtils.parseRupeesToPaise(amountStr)
+    val isAmountInvalid = amountStr.isNotBlank() && (amountPaise == null || amountPaise <= 0L)
     val isValidUpi = UpiAndQrUtils.isValidUpiId(upiIdInput)
 
     val upiUri = remember(upiIdInput, settings.businessName, amountPaise, paymentNote, utrReference) {
@@ -145,81 +153,98 @@ fun UpiQrScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = { Text("UPI Payment & QR") }
+            KhataTopAppBar(
+                title = "UPI Payment & QR",
+                onBack = onBack
             )
         }
     ) { innerPadding ->
-        Column(
+        KhataPullToRefreshBox(
+            onRefresh = {},
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp)
+                .padding(KhataTokens.ScreenPadding)
                 .testTag("upi_qr_screen"),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(KhataTokens.SectionSpacing)
         ) {
             // Upload Business QR Banner with automatic UPI ID extraction
-            HeroGlassCard(modifier = Modifier.fillMaxWidth()) {
+            HeroGlassCard(modifier = Modifier.fillMaxWidth().staggeredReveal(0)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         Icons.Outlined.QrCode2,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                        tint = khataColors.onHero,
                         modifier = Modifier.size(28.dp)
                     )
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(KhataTokens.SpaceMd))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "Your Business QR Code",
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onPrimary
+                            color = khataColors.onHero
                         )
                         Text(
-                            "Upload your shop's Paytm, PhonePe, Google Pay, BharatPe, or Bank QR. KhataPro automatically detects & fills your UPI ID.",
+                            "Upload your shop's Paytm, PhonePe, Google Pay, BharatPe, or Bank QR. Khata Pro automatically detects & fills your UPI ID.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                            color = khataColors.onHeroMuted
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(KhataTokens.SpaceMd))
+                val uploadInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(KhataTokens.SpaceSm)
                 ) {
                     Button(
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             qrPhotoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
+                        interactionSource = uploadInteraction,
+                        shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = khataColors.onHero,
+                            contentColor = khataColors.heroStart
+                        ),
                         modifier = Modifier
                             .weight(1f)
+                            .height(KhataTokens.ButtonHeight)
+                            .pressScale(uploadInteraction)
                             .testTag("upload_custom_qr_button")
                     ) {
-                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(KhataTokens.IconSizeSm))
                         Spacer(Modifier.width(6.dp))
                         Text(if (customQrFile == null) "Upload My QR Code" else "Replace QR Code")
                     }
                     if (customQrFile != null) {
                         OutlinedButton(
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 viewModel.removeCustomBusinessQr()
                                 showCustomQrMode = false
                             },
-                            modifier = Modifier.testTag("remove_custom_qr_button")
+                            shape = RoundedCornerShape(KhataTokens.ControlRadius),
+                            border = BorderStroke(1.dp, khataColors.heroBorder),
+                            modifier = Modifier
+                                .height(KhataTokens.ButtonHeight)
+                                .testTag("remove_custom_qr_button")
                         ) {
                             Icon(
                                 Icons.Outlined.DeleteOutline,
                                 contentDescription = "Remove Custom QR",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(18.dp)
+                                tint = khataColors.onHero,
+                                modifier = Modifier.size(KhataTokens.IconSizeSm)
                             )
                         }
                     }
@@ -306,7 +331,7 @@ fun UpiQrScreen(
                         }
 
                         Text(
-                            settings.businessName.ifBlank { "KhataPro Merchant" },
+                            settings.businessName.ifBlank { "Khata Pro Merchant" },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -321,9 +346,9 @@ fun UpiQrScreen(
 
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color.White)
-                                .padding(12.dp)
+                                .clip(RoundedCornerShape(KhataTokens.HeroRadius))
+                                .background(khataColors.qrBackground)
+                                .padding(KhataTokens.SpaceMd)
                         ) {
                             if (showCustomQrMode && customQrFile != null) {
                                 AsyncImage(
@@ -365,9 +390,10 @@ fun UpiQrScreen(
                                             viewModel.emitMessage("No UPI app installed on this device")
                                         }
                                     },
+                                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Open UPI App")
                                 }
@@ -459,6 +485,10 @@ fun UpiQrScreen(
                     onValueChange = { amountStr = it },
                     label = { Text("Amount (₹) — leave blank for open QR") },
                     prefix = { Text("₹ ") },
+                    isError = isAmountInvalid,
+                    supportingText = if (isAmountInvalid) {
+                        { Text("Enter a valid positive ₹ amount") }
+                    } else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier
@@ -494,43 +524,25 @@ fun UpiQrScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "KhataPro operates 100% offline and does not connect to bank servers. Once you verify payment in your UPI app or bank SMS, record it to the customer ledger below.",
+                        text = "Khata Pro operates 100% offline and does not connect to bank servers. Once you verify payment in your UPI app or bank SMS, record it to the customer ledger below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                val hasPhone = !selectedParty?.phone.isNullOrBlank()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            Icons.Outlined.Sms,
-                            contentDescription = null,
-                            tint = if (hasPhone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Send Instant SMS Receipt", style = MaterialTheme.typography.titleSmall)
-                    }
-                    Switch(
-                        checked = sendInstantSms && hasPhone,
-                        onCheckedChange = { sendInstantSms = it },
-                        enabled = hasPhone,
-                        modifier = Modifier.testTag("upi_instant_sms_switch")
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(12.dp))
+                val recordInteraction = remember { MutableInteractionSource() }
                 Button(
-                    enabled = selectedParty != null && amountPaise != null && amountPaise > 0L,
+                    enabled = !isRecordingPayment && selectedParty != null && amountPaise != null && amountPaise > 0L,
+                    interactionSource = recordInteraction,
+                    shape = RoundedCornerShape(KhataTokens.ControlRadius),
                     onClick = {
+                        if (isRecordingPayment) return@Button
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         val partySummary = selectedPartySummary ?: return@Button
                         val party = partySummary.party
                         val amt = amountPaise ?: return@Button
                         val nowMillis = System.currentTimeMillis()
+                        isRecordingPayment = true
                         viewModel.saveTransaction(
                             TransactionEntity(
                                 partyId = party.id,
@@ -543,52 +555,85 @@ fun UpiQrScreen(
                                 referenceNumber = utrReference.trim()
                             )
                         ) { res ->
-                            if (res is SaveTransactionResult.Success) {
-                                viewModel.emitMessage("Recorded ${MoneyUtils.formatRupees(amt)} UPI payment for ${party.name}")
-                                if (sendInstantSms && party.phone.isNotBlank()) {
-                                    val updatedBalance = partySummary.netBalancePaise - amt
-                                    val template = settings.customReceiptTemplate.ifBlank {
-                                        CommunicationUtils.defaultReceiptTemplate(settings.language)
-                                    }
-                                    val smsMsg = CommunicationUtils.renderTemplate(
-                                        template = template,
-                                        businessName = settings.businessName,
-                                        customerName = party.name,
-                                        amountPaise = amt,
-                                        balancePaise = updatedBalance,
-                                        dateMillis = nowMillis,
-                                        method = PaymentMethod.UPI.displayName,
-                                        note = paymentNote.ifBlank { "Paid via UPI" },
-                                        merchantUpiId = upiIdInput.trim()
-                                    )
-                                    val opened = CommunicationUtils.openSmsComposer(context, party.phone, smsMsg)
-                                    viewModel.recordCommunication(
-                                        CommunicationLogEntity(
-                                            partyId = party.id,
-                                            partyName = party.name,
-                                            channel = "SMS_INTENT",
-                                            messageType = "PAYMENT_RECEIPT",
-                                            recipientPhone = party.phone,
-                                            messagePreview = smsMsg,
-                                            status = if (opened) "OPENED_SMS_APP" else "FAILED_NO_SMS_APP"
+                            isRecordingPayment = false
+                            when (res) {
+                                is SaveTransactionResult.Success -> {
+                                    viewModel.emitMessage("Recorded ${MoneyUtils.formatRupees(amt)} UPI payment for ${party.name}")
+                                    val shouldSms = sendInstantSms && party.phone.isNotBlank() && CommunicationUtils.hasSendSmsPermission(context)
+                                    val shouldWa = sendInstantWhatsApp
+                                    if (shouldSms || shouldWa) {
+                                        val updatedBalance = partySummary.netBalancePaise - amt
+                                        val template = settings.customReceiptTemplate.ifBlank {
+                                            CommunicationUtils.defaultReceiptTemplate(settings.language)
+                                        }
+                                        val receiptMsg = CommunicationUtils.renderTemplate(
+                                            template = template,
+                                            businessName = settings.businessName,
+                                            customerName = party.name,
+                                            amountPaise = amt,
+                                            balancePaise = updatedBalance,
+                                            dateMillis = nowMillis,
+                                            method = PaymentMethod.UPI.displayName,
+                                            note = paymentNote.ifBlank { "Paid via UPI" },
+                                            merchantUpiId = upiIdInput.trim()
                                         )
-                                    )
+                                        if (shouldSms) {
+                                            val smsRes = CommunicationUtils.sendDirectSms(context, party.phone, receiptMsg)
+                                            viewModel.recordCommunication(
+                                                CommunicationLogEntity(
+                                                    partyId = party.id,
+                                                    partyName = party.name,
+                                                    channel = "SMS_DIRECT",
+                                                    messageType = "PAYMENT_RECEIPT",
+                                                    recipientPhone = party.phone,
+                                                    messagePreview = receiptMsg,
+                                                    status = smsRes.name
+                                                )
+                                            )
+                                        }
+                                        if (shouldWa) {
+                                            val waStatus = CommunicationUtils.shareViaWhatsAppOrChooser(
+                                                context = context,
+                                                phone = party.phone,
+                                                message = receiptMsg,
+                                                title = "Send Payment Receipt"
+                                            )
+                                            viewModel.recordCommunication(
+                                                CommunicationLogEntity(
+                                                    partyId = party.id,
+                                                    partyName = party.name,
+                                                    channel = "WHATSAPP_SHARE",
+                                                    messageType = "PAYMENT_RECEIPT",
+                                                    recipientPhone = party.phone,
+                                                    messagePreview = receiptMsg,
+                                                    status = waStatus
+                                                )
+                                            )
+                                        }
+                                    }
+                                    onBack()
                                 }
-                                onBack()
-                            } else if (res is SaveTransactionResult.DuplicateDetected) {
-                                viewModel.emitMessage(res.message)
+                                is SaveTransactionResult.DuplicateDetected -> {
+                                    viewModel.emitMessage(res.message)
+                                }
+                                is SaveTransactionResult.ValidationError -> {
+                                    viewModel.emitMessage(res.message)
+                                }
                             }
                         }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(KhataTokens.ButtonHeight)
+                        .pressScale(recordInteraction)
                         .testTag("upi_record_manual_payment")
                 ) {
-                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(KhataTokens.IconSizeSm))
                     Spacer(Modifier.width(6.dp))
-                    Text("Record Verified UPI Payment in Ledger")
+                    Text(if (isRecordingPayment) "Recording..." else "Record Verified UPI Payment in Ledger")
                 }
             }
+        }
         }
     }
 }

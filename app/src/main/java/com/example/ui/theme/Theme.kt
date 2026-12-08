@@ -21,6 +21,61 @@ import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalKhataStrings
 import com.example.ui.i18n.stringsFor
 
+/**
+ * Standardized spatial, geometry, and touch-target tokens for commercial fintech proportions.
+ */
+object KhataTokens {
+    // Spacing scale
+    val SpacingXxs = 2.dp
+    val SpacingXs = 4.dp
+    val SpacingSm = 8.dp
+    val SpacingMd = 12.dp
+    val SpacingLg = 16.dp
+    val SpacingXl = 20.dp
+    val SpacingXxl = 24.dp
+
+    // Shorthand spacing aliases
+    val SpaceXs = SpacingXs
+    val SpaceSm = SpacingSm
+    val SpaceMd = SpacingMd
+    val SpaceXl = SpacingXxl
+
+    // Layout geometry
+    val ScreenHorizontalPadding = 16.dp
+    val ScreenPadding = ScreenHorizontalPadding
+    val SectionSpacing = 16.dp
+    val ItemSpacing = 10.dp
+    val CardPadding = 16.dp
+    val CompactCardPadding = 14.dp
+    val HeroPadding = 20.dp
+    val BottomListSpacer = 88.dp
+
+    // Radii
+    val CardRadius = 14.dp
+    val HeroRadius = 18.dp
+    val SheetTopRadius = 24.dp
+    val ControlRadius = 10.dp
+    val BadgeRadius = 6.dp
+    val IconTileRadius = 10.dp
+    val PillRadius = 999.dp
+
+    // Borders & elevation
+    val CardBorderWidth = 1.dp
+    val DividerThickness = 1.dp
+    val HeroElevation = 10.dp
+
+    // Component sizing & accessibility
+    val ButtonHeight = 48.dp
+    val MinTouchTarget = 48.dp
+    val AvatarSm = 36.dp
+    val AvatarMd = 42.dp
+    val AvatarLg = 52.dp
+    val IconSm = 16.dp
+    val IconSizeSm = 18.dp
+    val IconMd = 20.dp
+    val IconLg = 24.dp
+}
+
 @Immutable
 data class KhataSemanticColors(
     val receivable: Color,
@@ -34,6 +89,20 @@ data class KhataSemanticColors(
     val heroStart: Color,
     val heroEnd: Color,
     val goldAccent: Color,
+    val heroPositive: Color,
+    val heroNegative: Color,
+    val heroPlatinum: Color,
+    val onHero: Color,
+    val onHeroMuted: Color,
+    val heroSurfaceOverlay: Color,
+    val heroBorder: Color,
+    val heroMeshGlowPrimary: Color,
+    val heroMeshGlowAccent: Color,
+    val heroShadow: Color,
+    val onAction: Color,
+    val shimmerBase: Color,
+    val shimmerHighlight: Color,
+    val qrBackground: Color,
     val isDark: Boolean
 )
 
@@ -45,28 +114,42 @@ val LocalKhataColors = staticCompositionLocalOf {
         payableContainer = PayableRedContainerLight,
         warning = WarningAmberLight,
         warningContainer = WarningAmberContainerLight,
-        glassSurface = LightGlassSurface,
-        glassBorder = LightGlassBorder,
-        heroStart = EmeraldDeep,
-        heroEnd = EmeraldPrimary,
-        goldAccent = GoldAccent,
+        glassSurface = LightCardSurface,
+        glassBorder = LightCardBorder,
+        heroStart = NavyDeep,
+        heroEnd = NavyElevated,
+        goldAccent = EmeraldAccentLight,
+        heroPositive = HeroPositiveTint,
+        heroNegative = HeroNegativeTint,
+        heroPlatinum = HeroPlatinumTint,
+        onHero = HeroOnSurface,
+        onHeroMuted = HeroOnSurfaceMuted,
+        heroSurfaceOverlay = HeroSurfaceOverlayLight,
+        heroBorder = HeroBorderLight,
+        heroMeshGlowPrimary = HeroMeshGlowPrimaryLight,
+        heroMeshGlowAccent = HeroMeshGlowAccentLight,
+        heroShadow = HeroShadowLight,
+        onAction = OnSemanticActionLight,
+        shimmerBase = ShimmerBaseLight,
+        shimmerHighlight = ShimmerHighlightLight,
+        qrBackground = QrQuietZoneWhite,
         isDark = false
     )
 }
 
-internal val MidnightEmeraldLightColors = lightColorScheme(
-    primary = EmeraldPrimary,
-    onPrimary = Color.White,
-    primaryContainer = EmeraldContainerLight,
-    onPrimaryContainer = EmeraldDeep,
+internal val NavyPlatinumLightColors = lightColorScheme(
+    primary = NavyPrimary,
+    onPrimary = PureWhite,
+    primaryContainer = NavyContainerLight,
+    onPrimaryContainer = NavyDeep,
     secondary = LightSecondary,
-    onSecondary = LightOnSurface,
+    onSecondary = PureWhite,
     secondaryContainer = LightSecondaryContainer,
     onSecondaryContainer = LightOnSurface,
-    tertiary = GoldAccent,
-    onTertiary = Color.White,
-    tertiaryContainer = GoldContainerLight,
-    onTertiaryContainer = Color(0xFF47371A),
+    tertiary = EmeraldAccentLight,
+    onTertiary = PureWhite,
+    tertiaryContainer = EmeraldContainerLight,
+    onTertiaryContainer = LightOnTertiaryContainer,
     background = LightBackground,
     onBackground = LightOnSurface,
     surface = LightSurface,
@@ -74,55 +157,56 @@ internal val MidnightEmeraldLightColors = lightColorScheme(
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightOnSurfaceMuted,
     surfaceContainerLowest = LightSurface,
-    surfaceContainerLow = Color(0xFFF4F6F3),
+    surfaceContainerLow = LightSurfaceContainerLow,
     surfaceContainer = LightSurfaceVariant,
-    surfaceContainerHigh = Color(0xFFE7EDE9),
-    surfaceContainerHighest = Color(0xFFDFE7E2),
+    surfaceContainerHigh = LightSurfaceContainerHigh,
+    surfaceContainerHighest = LightSurfaceContainerHighest,
     outline = LightBorder,
     outlineVariant = LightBorder,
     error = PayableRedLight,
-    onError = Color.White,
+    onError = PureWhite,
     errorContainer = PayableRedContainerLight,
-    onErrorContainer = Color(0xFF5E1B1B)
+    onErrorContainer = LightOnErrorContainer
 )
 
-internal val MidnightEmeraldDarkColors = darkColorScheme(
+internal val NavyPlatinumDarkColors = darkColorScheme(
     primary = DarkPrimary,
     onPrimary = DarkOnPrimary,
     primaryContainer = DarkPrimaryContainer,
     onPrimaryContainer = DarkOnPrimaryContainer,
     secondary = DarkSecondary,
-    onSecondary = Color(0xFF0E2119),
+    onSecondary = DarkOnSecondary,
     secondaryContainer = DarkSecondaryContainer,
     onSecondaryContainer = DarkOnSecondaryContainer,
-    tertiary = GoldAccentDark,
-    onTertiary = Color(0xFF2B210E),
-    tertiaryContainer = GoldContainerDark,
-    onTertiaryContainer = GoldOnContainerDark,
+    tertiary = EmeraldAccentDark,
+    onTertiary = DarkOnTertiary,
+    tertiaryContainer = EmeraldContainerDark,
+    onTertiaryContainer = EmeraldOnContainerDark,
     background = DarkBackground,
     onBackground = DarkOnSurface,
     surface = DarkSurface,
     onSurface = DarkOnSurface,
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = DarkOnSurfaceMuted,
-    surfaceContainerLowest = Color(0xFF0C120F),
+    surfaceContainerLowest = DarkSurfaceContainerLowest,
     surfaceContainerLow = DarkSurface,
-    surfaceContainer = Color(0xFF1B2722),
+    surfaceContainer = DarkSurfaceContainer,
     surfaceContainerHigh = DarkSurfaceVariant,
-    surfaceContainerHighest = Color(0xFF27352E),
+    surfaceContainerHighest = DarkSurfaceContainerHighest,
     outline = DarkBorder,
     outlineVariant = DarkBorder,
     error = PayableRedDark,
-    onError = Color(0xFF330C0E),
+    onError = DarkOnError,
     errorContainer = PayableRedContainerDark,
-    onErrorContainer = Color(0xFFFFD6D6)
+    onErrorContainer = DarkOnErrorContainer
 )
 
 private val KhataShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    extraSmall = RoundedCornerShape(KhataTokens.BadgeRadius),
+    small = RoundedCornerShape(KhataTokens.ControlRadius),
+    medium = RoundedCornerShape(KhataTokens.CardRadius),
+    large = RoundedCornerShape(KhataTokens.HeroRadius),
+    extraLarge = RoundedCornerShape(KhataTokens.SheetTopRadius)
 )
 
 @Composable
@@ -157,11 +241,25 @@ fun KhataProTheme(
             payableContainer = PayableRedContainerDark,
             warning = WarningAmberDark,
             warningContainer = WarningAmberContainerDark,
-            glassSurface = DarkGlassSurface,
-            glassBorder = DarkGlassBorder,
+            glassSurface = DarkCardSurface,
+            glassBorder = DarkCardBorder,
             heroStart = DarkHeroStart,
             heroEnd = DarkHeroEnd,
-            goldAccent = GoldAccentDark,
+            goldAccent = EmeraldAccentDark,
+            heroPositive = HeroPositiveTint,
+            heroNegative = HeroNegativeTint,
+            heroPlatinum = HeroPlatinumTint,
+            onHero = HeroOnSurface,
+            onHeroMuted = HeroOnSurfaceMuted,
+            heroSurfaceOverlay = HeroSurfaceOverlayDark,
+            heroBorder = HeroBorderDark,
+            heroMeshGlowPrimary = HeroMeshGlowPrimaryDark,
+            heroMeshGlowAccent = HeroMeshGlowAccentDark,
+            heroShadow = HeroShadowDark,
+            onAction = OnSemanticActionDark,
+            shimmerBase = ShimmerBaseDark,
+            shimmerHighlight = ShimmerHighlightDark,
+            qrBackground = QrQuietZoneWhite,
             isDark = true
         )
     } else {
@@ -172,11 +270,25 @@ fun KhataProTheme(
             payableContainer = PayableRedContainerLight,
             warning = WarningAmberLight,
             warningContainer = WarningAmberContainerLight,
-            glassSurface = LightGlassSurface,
-            glassBorder = LightGlassBorder,
-            heroStart = EmeraldDeep,
-            heroEnd = EmeraldPrimary,
-            goldAccent = GoldAccent,
+            glassSurface = LightCardSurface,
+            glassBorder = LightCardBorder,
+            heroStart = NavyDeep,
+            heroEnd = NavyElevated,
+            goldAccent = EmeraldAccentLight,
+            heroPositive = HeroPositiveTint,
+            heroNegative = HeroNegativeTint,
+            heroPlatinum = HeroPlatinumTint,
+            onHero = HeroOnSurface,
+            onHeroMuted = HeroOnSurfaceMuted,
+            heroSurfaceOverlay = HeroSurfaceOverlayLight,
+            heroBorder = HeroBorderLight,
+            heroMeshGlowPrimary = HeroMeshGlowPrimaryLight,
+            heroMeshGlowAccent = HeroMeshGlowAccentLight,
+            heroShadow = HeroShadowLight,
+            onAction = OnSemanticActionLight,
+            shimmerBase = ShimmerBaseLight,
+            shimmerHighlight = ShimmerHighlightLight,
+            qrBackground = QrQuietZoneWhite,
             isDark = false
         )
     }
@@ -186,7 +298,7 @@ fun KhataProTheme(
         LocalKhataStrings provides stringsFor(language)
     ) {
         MaterialTheme(
-            colorScheme = if (isDark) MidnightEmeraldDarkColors else MidnightEmeraldLightColors,
+            colorScheme = if (isDark) NavyPlatinumDarkColors else NavyPlatinumLightColors,
             typography = Typography,
             shapes = KhataShapes,
             content = content

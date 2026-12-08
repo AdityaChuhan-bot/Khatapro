@@ -21,7 +21,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,6 +64,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,11 +74,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,9 +97,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.example.data.local.entity.PartyType
 import com.example.data.local.entity.TransactionType
 import com.example.ui.i18n.LocalKhataStrings
+import com.example.ui.screens.AdvancedSettingsScreen
 import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.BillingScreen
 import com.example.ui.screens.BusinessCardScreen
@@ -113,9 +118,13 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TransactionEditorDialog
 import com.example.ui.screens.TransactionsScreen
 import com.example.ui.screens.UpiQrScreen
+import com.example.ui.components.LocalBottomBarScrollConnection
+import com.example.ui.components.showErrorWithRetry
 import com.example.ui.theme.KhataMotion
 import com.example.ui.theme.KhataProTheme
+import com.example.ui.theme.KhataTokens
 import com.example.ui.theme.LocalKhataColors
+import com.example.ui.theme.pressScale
 import com.example.ui.viewmodel.KhataProViewModel
 
 const val ROUTE_HOME = "home"
@@ -124,6 +133,7 @@ const val ROUTE_SUPPLIERS = "suppliers"
 const val ROUTE_TRANSACTIONS = "transactions"
 const val ROUTE_REPORTS = "reports"
 const val ROUTE_SETTINGS = "settings"
+const val ROUTE_ADVANCED_SETTINGS = "advanced_settings"
 const val ROUTE_PARTY_DETAIL = "party_detail/{partyId}"
 const val ROUTE_IMPORT_WIZARD = "import_wizard"
 const val ROUTE_REMINDERS = "reminders"
@@ -245,124 +255,68 @@ private fun KhataLaunchSplash(
     onFinished: () -> Unit
 ) {
     val khataColors = LocalKhataColors.current
-    val logoScale = remember { Animatable(0.62f) }
-    val logoAlpha = remember { Animatable(0f) }
-    val ringScale = remember { Animatable(0.75f) }
-    val ringAlpha = remember { Animatable(0.55f) }
-    val textOffsetY = remember { Animatable(36f) }
-    val textAlpha = remember { Animatable(0f) }
+    val contentAlpha = remember { Animatable(0f) }
+    val contentOffsetY = remember { Animatable(18f) }
     val exitAlpha = remember { Animatable(1f) }
-    val exitScale = remember { Animatable(1f) }
 
     LaunchedEffect(Unit) {
-        // Phase 1: Bouncy emblem + luminous expanding ring + staggered title rise
         launch {
-            logoAlpha.animateTo(1f, tween(240, easing = KhataMotion.EmphasizedDecelerate))
-        }
-        launch {
-            logoScale.animateTo(1f, KhataMotion.bouncySpring)
+            contentAlpha.animateTo(1f, tween(180, easing = KhataMotion.EmphasizedDecelerate))
         }
         launch {
-            ringScale.animateTo(1.85f, tween(680, easing = KhataMotion.EmphasizedDecelerate))
+            contentOffsetY.animateTo(0f, tween(200, easing = KhataMotion.EmphasizedDecelerate))
         }
-        launch {
-            ringAlpha.animateTo(0f, tween(680, easing = KhataMotion.StandardEasing))
-        }
-        launch {
-            delay(110)
-            launch { textAlpha.animateTo(1f, tween(280, easing = KhataMotion.EmphasizedDecelerate)) }
-            launch { textOffsetY.animateTo(0f, KhataMotion.revealSpring) }
-        }
-
-        // Phase 2: Hold briefly then silky zoom-dissolve into the live Dashboard
-        delay(620)
-        val fadeJob = launch {
-            exitAlpha.animateTo(0f, tween(300, easing = KhataMotion.EmphasizedAccelerate))
-        }
-        val zoomJob = launch {
-            exitScale.animateTo(1.08f, tween(300, easing = KhataMotion.EmphasizedAccelerate))
-        }
-        fadeJob.join()
-        zoomJob.join()
+        delay(320)
+        exitAlpha.animateTo(0f, tween(180, easing = KhataMotion.EmphasizedAccelerate))
         onFinished()
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer {
-                alpha = exitAlpha.value
-                scaleX = exitScale.value
-                scaleY = exitScale.value
-            }
+            .graphicsLayer { alpha = exitAlpha.value }
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(khataColors.heroStart, khataColors.heroEnd, MaterialTheme.colorScheme.background)
+                    colors = listOf(khataColors.heroStart, khataColors.heroEnd)
                 )
             ),
         contentAlignment = Alignment.Center
     ) {
-        val ringColor = if (khataColors.isDark) khataColors.receivable else khataColors.goldAccent
-        Canvas(
-            modifier = Modifier
-                .size(160.dp)
-                .graphicsLayer {
-                    scaleX = ringScale.value
-                    scaleY = ringScale.value
-                    alpha = ringAlpha.value
-                }
-        ) {
-            drawCircle(
-                color = ringColor,
-                radius = size.minDimension / 2f,
-                style = Stroke(width = 4.dp.toPx())
-            )
-        }
-
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.graphicsLayer {
+                alpha = contentAlpha.value
+                translationY = contentOffsetY.value
+            }
         ) {
             Box(
                 modifier = Modifier
-                    .size(84.dp)
-                    .graphicsLayer {
-                        scaleX = logoScale.value
-                        scaleY = logoScale.value
-                        alpha = logoAlpha.value
-                    }
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color.White.copy(alpha = 0.16f)),
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(KhataTokens.HeroRadius))
+                    .background(khataColors.heroSurfaceOverlay),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Filled.AccountBalanceWallet,
                     contentDescription = "Khata Pro",
-                    tint = Color.White,
-                    modifier = Modifier.size(44.dp)
+                    tint = khataColors.onHero,
+                    modifier = Modifier.size(KhataTokens.AvatarSm)
                 )
             }
-            Spacer(Modifier.height(18.dp))
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.graphicsLayer {
-                    translationY = textOffsetY.value
-                    alpha = textAlpha.value
-                }
-            ) {
-                Text(
-                    text = "Khata Pro",
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = businessName.takeIf { it.isNotBlank() && it != "My Business" }
-                        ?: "Smart Offline Business Ledger",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.82f)
-                )
-            }
+            Spacer(Modifier.height(KhataTokens.SpacingLg))
+            Text(
+                text = "Khata Pro",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                color = khataColors.onHero
+            )
+            Spacer(Modifier.height(KhataTokens.SpacingXs))
+            Text(
+                text = businessName.takeIf { it.isNotBlank() && it != "My Business" }
+                    ?: "Commercial Business Ledger",
+                style = MaterialTheme.typography.bodySmall,
+                color = khataColors.onHeroMuted
+            )
         }
     }
 }
@@ -370,6 +324,7 @@ private fun KhataLaunchSplash(
 @Composable
 private fun KhataProShell(viewModel: KhataProViewModel) {
     val strings = LocalKhataStrings.current
+    val haptic = LocalHapticFeedback.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -390,13 +345,39 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
     var txnModalRequest by remember { mutableStateOf<TransactionModalRequest?>(null) }
     var quickAddPartyType by remember { mutableStateOf<PartyType?>(null) }
     var quickAddPartyForTxn by remember { mutableStateOf(false) }
+    var isBottomBarVisible by rememberSaveable { mutableStateOf(true) }
+
+    val bottomBarScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val dy = available.y
+                if (dy < -12f) {
+                    isBottomBarVisible = false
+                } else if (dy > 10f) {
+                    isBottomBarVisible = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.uiMessage.collect { msg ->
-            snackbarHostState.showSnackbar(
-                message = msg,
-                duration = SnackbarDuration.Short
-            )
+            val isError = msg.contains("failed", ignoreCase = true) ||
+                msg.contains("error", ignoreCase = true) ||
+                msg.contains("could not", ignoreCase = true) ||
+                msg.contains("unable", ignoreCase = true)
+            if (isError) {
+                snackbarHostState.showErrorWithRetry(
+                    message = msg,
+                    onRetry = { viewModel.refreshLocalBackups() }
+                )
+            } else {
+                snackbarHostState.showSnackbar(
+                    message = msg,
+                    duration = SnackbarDuration.Short
+                )
+            }
         }
     }
 
@@ -428,8 +409,14 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
     val currentRoute = navBackStackEntry?.destination?.route
     val isTopLevel = currentRoute in TopLevelRoutes
 
+    LaunchedEffect(currentRoute) {
+        isBottomBarVisible = true
+    }
+
     fun navigateTopLevel(route: String) {
+        isBottomBarVisible = true
         if (currentRoute == route) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
@@ -443,6 +430,7 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
         navController.navigate("upi_qr?partyId=$partyId&amountPaise=$amountPaise")
     }
 
+    CompositionLocalProvider(LocalBottomBarScrollConnection provides bottomBarScrollConnection) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
@@ -464,13 +452,24 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                 ) {
                     topDestinations.forEach { dest ->
                         val selected = currentRoute == dest.route
+                        val railInteraction = remember { MutableInteractionSource() }
+                        val railIconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.14f else 1f,
+                            animationSpec = KhataMotion.tabBounceSpring,
+                            label = "railIconScale_${dest.route}"
+                        )
                         NavigationRailItem(
                             selected = selected,
                             onClick = { navigateTopLevel(dest.route) },
+                            interactionSource = railInteraction,
                             icon = {
                                 Icon(
                                     imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                    contentDescription = dest.label
+                                    contentDescription = dest.label,
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = railIconScale
+                                        scaleY = railIconScale
+                                    }
                                 )
                             },
                             label = { Text(dest.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -481,7 +480,9 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                             ),
-                            modifier = Modifier.testTag(dest.testTag)
+                            modifier = Modifier
+                                .pressScale(railInteraction, pressedScale = 0.90f)
+                                .testTag(dest.testTag)
                         )
                     }
                 }
@@ -493,25 +494,25 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                 snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 bottomBar = {
                     AnimatedVisibility(
-                        visible = !useRail && isTopLevel,
+                        visible = !useRail && isTopLevel && isBottomBarVisible,
                         enter = expandVertically(
-                            animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_TAB_MS),
+                            animationSpec = spring(dampingRatio = 0.74f, stiffness = 340f),
                             expandFrom = Alignment.Bottom
                         ) + slideInVertically(
-                            animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_TAB_MS),
-                            initialOffsetY = { it / 2 }
-                        ) + fadeIn(tween(180)),
+                            animationSpec = KhataMotion.bottomBarSpring,
+                            initialOffsetY = { it }
+                        ) + fadeIn(tween(220)),
                         exit = shrinkVertically(
-                            animationSpec = tween(200, easing = KhataMotion.EmphasizedAccelerate),
+                            animationSpec = tween(220, easing = KhataMotion.EmphasizedAccelerate),
                             shrinkTowards = Alignment.Bottom
                         ) + slideOutVertically(
-                            animationSpec = tween(200, easing = KhataMotion.EmphasizedAccelerate),
-                            targetOffsetY = { it / 2 }
-                        ) + fadeOut(tween(140))
+                            animationSpec = tween(220, easing = KhataMotion.EmphasizedAccelerate),
+                            targetOffsetY = { it }
+                        ) + fadeOut(tween(160))
                     ) {
                         Column {
                             HorizontalDivider(
-                                thickness = 1.dp,
+                                thickness = KhataTokens.DividerThickness,
                                 color = MaterialTheme.colorScheme.outlineVariant
                             )
                             NavigationBar(
@@ -520,14 +521,21 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                             ) {
                                 topDestinations.forEach { dest ->
                                     val selected = currentRoute == dest.route
+                                    val tabInteraction = remember { MutableInteractionSource() }
                                     val iconScale by animateFloatAsState(
-                                        targetValue = if (selected) 1.14f else 1f,
-                                        animationSpec = KhataMotion.bouncySpring,
+                                        targetValue = if (selected) 1.15f else 1f,
+                                        animationSpec = KhataMotion.tabBounceSpring,
                                         label = "navIconScale_${dest.route}"
+                                    )
+                                    val iconOffsetY by animateFloatAsState(
+                                        targetValue = if (selected) -3f else 0f,
+                                        animationSpec = KhataMotion.tabBounceSpring,
+                                        label = "navIconOffset_${dest.route}"
                                     )
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = { navigateTopLevel(dest.route) },
+                                        interactionSource = tabInteraction,
                                         icon = {
                                             Icon(
                                                 imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
@@ -535,13 +543,16 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                                 modifier = Modifier.graphicsLayer {
                                                     scaleX = iconScale
                                                     scaleY = iconScale
+                                                    translationY = iconOffsetY
                                                 }
                                             )
                                         },
                                         label = {
                                             Text(
                                                 text = dest.label,
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                                ),
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 overflow = TextOverflow.Ellipsis
@@ -554,7 +565,9 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                             unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                         ),
-                                        modifier = Modifier.testTag(dest.testTag)
+                                        modifier = Modifier
+                                            .pressScale(tabInteraction, pressedScale = 0.90f)
+                                            .testTag(dest.testTag)
                                     )
                                 }
                             }
@@ -565,21 +578,29 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                     AnimatedVisibility(
                         visible = isTopLevel && currentRoute != ROUTE_SETTINGS,
                         enter = fadeIn(tween(220)) + scaleIn(
-                            animationSpec = KhataMotion.bouncySpring,
-                            initialScale = 0.72f
+                            animationSpec = KhataMotion.tabBounceSpring,
+                            initialScale = 0.80f
                         ),
-                        exit = fadeOut(tween(150)) + scaleOut(
+                        exit = fadeOut(tween(160)) + scaleOut(
                             animationSpec = tween(180, easing = KhataMotion.EmphasizedAccelerate),
-                            targetScale = 0.72f
+                            targetScale = 0.82f
                         )
                     ) {
+                        val fabInteraction = remember { MutableInteractionSource() }
                         ExtendedFloatingActionButton(
-                            onClick = { txnModalRequest = TransactionModalRequest() },
-                            icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                            text = { Text(strings.addEntry) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                txnModalRequest = TransactionModalRequest()
+                            },
+                            interactionSource = fabInteraction,
+                            icon = { Icon(Icons.Filled.Add, contentDescription = strings.addEntry) },
+                            text = { Text(strings.addEntry, style = MaterialTheme.typography.labelLarge) },
+                            shape = RoundedCornerShape(KhataTokens.CardRadius),
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.testTag("fab_add_transaction")
+                            modifier = Modifier
+                                .pressScale(fabInteraction, pressedScale = 0.92f)
+                                .testTag("fab_add_transaction")
                         )
                     }
                 }
@@ -590,27 +611,36 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                         .padding(innerPadding)
                 ) {
                     val detailEnter = slideInHorizontally(
-                        animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_DETAIL_ENTER_MS),
-                        initialOffsetX = { (it * 0.85f).toInt() }
-                    ) + fadeIn(tween(240, easing = KhataMotion.EmphasizedDecelerate))
-                    val detailExit = slideOutHorizontally(
-                        animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_DETAIL_ENTER_MS),
-                        targetOffsetX = { -(it * 0.24f).toInt() }
-                    ) + scaleOut(
-                        animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_DETAIL_ENTER_MS),
-                        targetScale = 0.94f
-                    ) + fadeOut(tween(220, easing = KhataMotion.StandardEasing))
-                    val detailPopEnter = slideInHorizontally(
-                        animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_DETAIL_ENTER_MS),
-                        initialOffsetX = { -(it * 0.24f).toInt() }
+                        animationSpec = KhataMotion.navSlideSpring,
+                        initialOffsetX = { (it * 0.92f).toInt() }
                     ) + scaleIn(
-                        animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_DETAIL_ENTER_MS),
+                        animationSpec = KhataMotion.navScaleSpring,
+                        initialScale = 0.96f
+                    ) + fadeIn(tween(260, easing = KhataMotion.EmphasizedDecelerate))
+
+                    val detailExit = slideOutHorizontally(
+                        animationSpec = KhataMotion.navSlideSpring,
+                        targetOffsetX = { -(it * 0.25f).toInt() }
+                    ) + scaleOut(
+                        animationSpec = KhataMotion.navScaleSpring,
+                        targetScale = 0.94f
+                    ) + fadeOut(tween(240, easing = KhataMotion.StandardEasing))
+
+                    val detailPopEnter = slideInHorizontally(
+                        animationSpec = KhataMotion.navSlideSpring,
+                        initialOffsetX = { -(it * 0.25f).toInt() }
+                    ) + scaleIn(
+                        animationSpec = KhataMotion.navScaleSpring,
                         initialScale = 0.94f
-                    ) + fadeIn(tween(240, easing = KhataMotion.EmphasizedDecelerate))
+                    ) + fadeIn(tween(280, easing = KhataMotion.EmphasizedDecelerate))
+
                     val detailPopExit = slideOutHorizontally(
-                        animationSpec = tween(KhataMotion.DURATION_DETAIL_EXIT_MS, easing = KhataMotion.EmphasizedAccelerate),
-                        targetOffsetX = { (it * 0.85f).toInt() }
-                    ) + fadeOut(tween(200, easing = KhataMotion.StandardEasing))
+                        animationSpec = KhataMotion.navSlideSpring,
+                        targetOffsetX = { (it * 0.95f).toInt() }
+                    ) + scaleOut(
+                        animationSpec = KhataMotion.navScaleSpring,
+                        targetScale = 0.96f
+                    ) + fadeOut(tween(260, easing = KhataMotion.EmphasizedDecelerate))
 
                     NavHost(
                         navController = navController,
@@ -621,8 +651,11 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                             if (fromIdx >= 0 && toIdx >= 0) {
                                 val dir = if (toIdx >= fromIdx) 1 else -1
                                 slideInHorizontally(
-                                    animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_TAB_MS),
-                                    initialOffsetX = { (it * 0.22f * dir).toInt() }
+                                    animationSpec = KhataMotion.navSlideSpring,
+                                    initialOffsetX = { (it * 0.26f * dir).toInt() }
+                                ) + scaleIn(
+                                    animationSpec = KhataMotion.navScaleSpring,
+                                    initialScale = 0.965f
                                 ) + fadeIn(tween(260, easing = KhataMotion.EmphasizedDecelerate))
                             } else {
                                 detailEnter
@@ -634,9 +667,12 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                             if (fromIdx >= 0 && toIdx >= 0) {
                                 val dir = if (toIdx >= fromIdx) -1 else 1
                                 slideOutHorizontally(
-                                    animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_TAB_MS),
-                                    targetOffsetX = { (it * 0.16f * dir).toInt() }
-                                ) + fadeOut(tween(200, easing = KhataMotion.StandardEasing))
+                                    animationSpec = KhataMotion.navSlideSpring,
+                                    targetOffsetX = { (it * 0.18f * dir).toInt() }
+                                ) + scaleOut(
+                                    animationSpec = KhataMotion.navScaleSpring,
+                                    targetScale = 0.97f
+                                ) + fadeOut(tween(220, easing = KhataMotion.StandardEasing))
                             } else {
                                 detailExit
                             }
@@ -647,8 +683,11 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                             if (fromIdx >= 0 && toIdx >= 0) {
                                 val dir = if (toIdx >= fromIdx) 1 else -1
                                 slideInHorizontally(
-                                    animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_TAB_MS),
-                                    initialOffsetX = { (it * 0.22f * dir).toInt() }
+                                    animationSpec = KhataMotion.navSlideSpring,
+                                    initialOffsetX = { (it * 0.26f * dir).toInt() }
+                                ) + scaleIn(
+                                    animationSpec = KhataMotion.navScaleSpring,
+                                    initialScale = 0.965f
                                 ) + fadeIn(tween(260, easing = KhataMotion.EmphasizedDecelerate))
                             } else {
                                 detailPopEnter
@@ -660,9 +699,12 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                             if (fromIdx >= 0 && toIdx >= 0) {
                                 val dir = if (toIdx >= fromIdx) -1 else 1
                                 slideOutHorizontally(
-                                    animationSpec = KhataMotion.emphasizedTween(KhataMotion.DURATION_TAB_MS),
-                                    targetOffsetX = { (it * 0.16f * dir).toInt() }
-                                ) + fadeOut(tween(200, easing = KhataMotion.StandardEasing))
+                                    animationSpec = KhataMotion.navSlideSpring,
+                                    targetOffsetX = { (it * 0.18f * dir).toInt() }
+                                ) + scaleOut(
+                                    animationSpec = KhataMotion.navScaleSpring,
+                                    targetScale = 0.97f
+                                ) + fadeOut(tween(220, easing = KhataMotion.StandardEasing))
                             } else {
                                 detailPopExit
                             }
@@ -673,6 +715,8 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 settings = settings,
                                 summary = dashboard,
                                 lowStockCount = lowStockProducts.size,
+                                allTransactions = allTransactions,
+                                onRefresh = { viewModel.refreshLocalBackups() },
                                 onOpenParty = { partyId -> navController.navigate("party_detail/$partyId") },
                                 onOpenTransaction = { txnId ->
                                     txnModalRequest = TransactionModalRequest(editingTransactionId = txnId)
@@ -709,8 +753,11 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 activeParties = activeParties,
                                 archivedParties = archivedParties,
                                 onOpenParty = { partyId -> navController.navigate("party_detail/$partyId") },
-                                onSaveParty = { party -> viewModel.saveParty(party) },
-                                fixedPartyType = PartyType.CUSTOMER
+                                onSaveParty = { party, onSuccess, onError ->
+                                    viewModel.saveParty(party, onSaved = { onSuccess() }, onError = onError)
+                                },
+                                fixedPartyType = PartyType.CUSTOMER,
+                                onRefresh = { viewModel.refreshLocalBackups() }
                             )
                         }
 
@@ -719,8 +766,11 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 activeParties = activeParties,
                                 archivedParties = archivedParties,
                                 onOpenParty = { partyId -> navController.navigate("party_detail/$partyId") },
-                                onSaveParty = { party -> viewModel.saveParty(party) },
-                                fixedPartyType = PartyType.SUPPLIER
+                                onSaveParty = { party, onSuccess, onError ->
+                                    viewModel.saveParty(party, onSaved = { onSuccess() }, onError = onError)
+                                },
+                                fixedPartyType = PartyType.SUPPLIER,
+                                onRefresh = { viewModel.refreshLocalBackups() }
                             )
                         }
 
@@ -731,6 +781,10 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 onOpenTransaction = { txnId ->
                                     txnModalRequest = TransactionModalRequest(editingTransactionId = txnId)
                                 },
+                                onAddTransaction = {
+                                    txnModalRequest = TransactionModalRequest()
+                                },
+                                onRefresh = { viewModel.refreshLocalBackups() },
                                 onBack = null
                             )
                         }
@@ -751,16 +805,27 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                         composable(ROUTE_SETTINGS) {
                             SettingsScreen(
                                 settings = settings,
-                                localBackups = localBackups,
                                 onUpdateBusinessProfile = viewModel::updateBusinessProfile,
                                 onUpdateLanguage = viewModel::updateLanguage,
                                 onUpdateThemeMode = viewModel::updateThemeMode,
                                 onSetPin = viewModel::setPin,
                                 onDisablePin = viewModel::disablePin,
                                 onSetBiometricEnabled = viewModel::setBiometricEnabled,
-                                onSetAutoBackupEnabled = viewModel::setAutoBackupEnabled,
                                 onSetAutoSmsOnPaymentEnabled = viewModel::setAutoSmsOnPaymentEnabled,
                                 onSetAutoWhatsAppOnPaymentEnabled = viewModel::setAutoWhatsAppOnPaymentEnabled,
+                                onOpenReports = { navController.navigate(ROUTE_REPORTS) },
+                                onOpenCashbook = { navController.navigate(ROUTE_CASHBOOK) },
+                                onOpenAdvancedSettings = { navController.navigate(ROUTE_ADVANCED_SETTINGS) },
+                                onEmitMessage = viewModel::emitMessage,
+                                onRefresh = { viewModel.refreshLocalBackups() }
+                            )
+                        }
+
+                        composable(ROUTE_ADVANCED_SETTINGS) {
+                            AdvancedSettingsScreen(
+                                settings = settings,
+                                localBackups = localBackups,
+                                onSetAutoBackupEnabled = viewModel::setAutoBackupEnabled,
                                 onUpdateTemplates = viewModel::updateMessageTemplates,
                                 onCreateLocalBackup = viewModel::createLocalBackup,
                                 onExportBackupToUri = viewModel::exportBackupToUri,
@@ -768,15 +833,13 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 onRestoreBackupPayload = viewModel::restoreBackupPayload,
                                 onExportCsv = { onReady -> viewModel.exportCsv(onFileReady = onReady) },
                                 onOpenImportWizard = { navController.navigate(ROUTE_IMPORT_WIZARD) },
-                                onOpenReports = { navController.navigate(ROUTE_REPORTS) },
-                                onOpenTransactions = { navigateTopLevel(ROUTE_TRANSACTIONS) },
-                                onOpenCashbook = { navController.navigate(ROUTE_CASHBOOK) },
                                 onOpenBilling = { navController.navigate(ROUTE_BILLING) },
                                 onOpenInventory = { navController.navigate(ROUTE_INVENTORY) },
                                 onOpenReminders = { navController.navigate(ROUTE_REMINDERS) },
                                 onOpenBusinessCard = { navController.navigate(ROUTE_BUSINESS_CARD) },
                                 onOpenUpiQr = { openUpiQr() },
-                                onEmitMessage = viewModel::emitMessage
+                                onEmitMessage = viewModel::emitMessage,
+                                onBack = { navController.popBackStack() }
                             )
                         }
 
@@ -823,6 +886,7 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                                 logs = commLogs,
                                 settings = settings,
                                 onRecordCommunication = viewModel::recordCommunication,
+                                onEmitMessage = viewModel::emitMessage,
                                 onBack = { navController.popBackStack() }
                             )
                         }
@@ -889,6 +953,7 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
             }
         }
     }
+    }
 
     // Global Add / Edit Transaction Modal
     txnModalRequest?.let { req ->
@@ -915,15 +980,20 @@ private fun KhataProShell(viewModel: KhataProViewModel) {
                 quickAddPartyType = null
                 quickAddPartyForTxn = false
             },
-            onSave = { party ->
-                viewModel.saveParty(party) { newPartyId ->
-                    val shouldAttachToTxn = quickAddPartyForTxn
-                    quickAddPartyType = null
-                    quickAddPartyForTxn = false
-                    if (shouldAttachToTxn) {
-                        txnModalRequest = (txnModalRequest ?: TransactionModalRequest()).copy(preselectedPartyId = newPartyId)
-                    }
-                }
+            onSave = { party, onResult ->
+                viewModel.saveParty(
+                    party = party,
+                    onSaved = { newPartyId ->
+                        onResult(null)
+                        val shouldAttachToTxn = quickAddPartyForTxn
+                        quickAddPartyType = null
+                        quickAddPartyForTxn = false
+                        if (shouldAttachToTxn) {
+                            txnModalRequest = (txnModalRequest ?: TransactionModalRequest()).copy(preselectedPartyId = newPartyId)
+                        }
+                    },
+                    onError = { err -> onResult(err) }
+                )
             }
         )
     }
